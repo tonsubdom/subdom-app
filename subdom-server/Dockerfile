@@ -7,7 +7,7 @@ WORKDIR /app
 # проверкой SHA256, не берутся из apt. Апгрейд версии = замена URL/хэша,
 # осознанное действие.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      perl make gcc libperl-dev xz-utils ca-certificates curl qpdf \
+      perl make curl qpdf \
     && rm -rf /var/lib/apt/lists/*
 
 RUN curl -fsSL -o /tmp/exiftool.tar.gz \
