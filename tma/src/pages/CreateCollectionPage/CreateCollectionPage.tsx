@@ -976,6 +976,17 @@ const partnerAddress = isTestnet
       return;
     }
 
+    // 126 (лимит TON DNS на всю цепочку "sub.zone.ton") - 4 (".ton") -
+    // 1 (точка-разделитель) - 1 (минимальный 1-символьный субдомен) = 120.
+    // Зона длиннее этого технически валидна сама по себе, но под ней
+    // невозможно создать НИ ОДНОГО субдомена без превышения общего
+    // бюджета (см. валидацию в AddSubdomainPage и Kanban 2026-11-28) —
+    // предупреждаем до минта зоны, а не постфактум на субдомене.
+    if (domainName.length > 120) {
+      showSnackbar(t('domainMaxLengthError'), "error");
+      return;
+    }
+
     const validCharsRegex = /^[a-z0-9-]+$/;
       if (!validCharsRegex.test(domainName)) {
         showSnackbar(t('domainInvalidCharsError'), "error");

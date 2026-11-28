@@ -41,6 +41,7 @@ import { TransactionService } from '@/services/transactionService';
 import { track } from '@/utils/analytics';
 import { apiService } from '@/services/api';
 import { shareUrl } from '@/utils/urlParams';
+import { MiniAppLinkGenerator } from '@/utils/miniAppLinks';
 import TonLogo from '@/components/Header/ton.svg';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '';
@@ -123,6 +124,24 @@ function formatBytes(bytes: number): string {
   if (bytes >= 1024 ** 2) return (bytes / 1024 ** 2).toFixed(2) + ' МБ';
   if (bytes >= 1024) return (bytes / 1024).toFixed(1) + ' КБ';
   return bytes + ' Б';
+}
+
+// Зеркало IMAGE_EXTENSIONS/AV_EXTENSIONS из subdom-server/src/utils/
+// fileSanitize.ts — список форматов, которые бэкенд реально очищает от
+// метаданных (exiftool/ffmpeg) перед публикацией в TON Storage, см. Log.md
+// 2026-11-28. Два разных workspace (tma — фронт, subdom-server — бэкенд),
+// общего модуля между ними нет — список продублирован здесь осознанно; при
+// изменении охвата на бэкенде обновить и тут.
+const SANITIZED_EXTENSIONS = new Set([
+  '.jpg', '.jpeg', '.png', '.webp', '.heic', '.heif', '.tiff', '.tif', '.gif', '.bmp',
+  '.mp3', '.wav', '.flac', '.m4a', '.aac', '.ogg', '.opus', '.mp4', '.mov', '.mkv', '.webm', '.avi',
+  '.pdf', '.docx', '.xlsx', '.pptx',
+]);
+
+function isSanitizedFileName(name: string): boolean {
+  const dot = name.lastIndexOf('.');
+  if (dot < 0) return false;
+  return SANITIZED_EXTENSIONS.has(name.slice(dot).toLowerCase());
 }
 
 function formatTon(nanoTon: bigint | number): string {
@@ -249,6 +268,17 @@ const CreateTorrentPage: React.FC = () => {
 
   const [creating, setCreating] = useState(false);
   const [uploadedBytes, setUploadedBytes] = useState(0);
+  // Отдельная стадия "обработка" — заливка чанков уже завершена (100%), но
+  // бэкенд ещё очищает метаданные (exiftool/ffmpeg/qpdf) перед createBag(),
+  // это может занять заметно дольше секунды на больших аудио/видео/PDF.
+  // Без отдельного индикатора юзер видел бы "зависшую" на 100% заливку и
+  // мог бы тыкать кнопку повторно, думая что она не работает.
+  const [finalizing, setFinalizing] = useState(false);
+  // Дровер-раскрытие длинных пояснений про санитизацию/риски — по умолчанию
+  // свёрнуто (короткий лейбл + значок "i"), чтобы не перегружать внимание
+  // юзера на основном шаге; кто хочет — сам раскроет и прочитает.
+  const [showSanitizationInfo, setShowSanitizationInfo] = useState(false);
+  const [showDownloadRiskInfo, setShowDownloadRiskInfo] = useState(false);
   const [bagId, setBagId] = useState<string | null>(null);
   const [bagDetails, setBagDetails] = useState<BagDetails | null>(null);
   const [createError, setCreateError] = useState<string | null>(null);
@@ -265,6 +295,8 @@ const CreateTorrentPage: React.FC = () => {
   const [dealSent, setDealSent] = useState(false);
   const [showCompleteModal, setShowCompleteModal] = useState(false);
   const [bagIdCopied, setBagIdCopied] = useState(false);
+  const [linkCopied, setLinkCopied] = useState(false);
+  const [shareModalBagId, setShareModalBagId] = useState<string | null>(null);
 
   // ====== ВКЛАДКА "ЗАГРУЗИТЬ" (скачивание уже существующего bagID) ======
   const [downloadInput, setDownloadInput] = useState('');
@@ -631,21 +663,27 @@ const CreateTorrentPage: React.FC = () => {
         });
       }
 
-      const res = await fetch(`${API_BASE_URL}/api/storage/finalize`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          sessionId,
-          description,
-          isTestnet,
-          files: files.map((f) => ({ name: f.name, size: f.size })),
-        }),
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err?.error || `HTTP ${res.status}`);
+      setFinalizing(true);
+      let data: { bagId: string };
+      try {
+        const res = await fetch(`${API_BASE_URL}/api/storage/finalize`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            sessionId,
+            description,
+            isTestnet,
+            files: files.map((f) => ({ name: f.name, size: f.size })),
+          }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err?.error || `HTTP ${res.status}`);
+        }
+        data = await res.json();
+      } finally {
+        setFinalizing(false);
       }
-      const data = await res.json();
       setBagId(data.bagId);
       track('torrent_created');
 
@@ -813,22 +851,49 @@ const CreateTorrentPage: React.FC = () => {
 
   const canDeploy = selectedProviderObjs.length > 0 && !!bagId && !!bagDetails && !!userAddress && !oversizeProvider;
 
-  // Кнопка "Поделиться" в завершающей модалке — ссылка ведёт получателя
-  // прямо на вкладку "Загрузить" с вбитым bagID (см. useEffect с bagIdFromUrl
-  // выше и DeeplinkUtils.generateTorrentDownloadLink на бэкенде для той же
-  // ссылки в Telegram-уведомлении).
-  const handleShareBagId = async (bagIdToShare: string) => {
-    const url = `${window.location.origin}/#/create-torrent?bagId=${bagIdToShare}&tab=download`;
+  // Кнопка "Поделиться" (и в завершающей модалке, и во вкладке "Скачать")
+  // теперь открывает выбор из двух вариантов вместо того, чтобы сразу
+  // вызывать нативный share sheet — см. handleShareToTelegram/
+  // handleCopyShareLink ниже.
+  const handleShareBagId = (bagIdToShare: string) => {
+    setShareModalBagId(bagIdToShare);
+  };
+
+  // Веб-ссылка (для копирования/шаринга вне Telegram, напр. в другие
+  // соцсети) — настоящий путь+query, без "/#/": приложение на BrowserRouter
+  // с 2026-09, старый hash-формат ("/#/create-torrent?...") роутер больше
+  // не читает и просто открывал бы домашнюю страницу.
+  const buildShareWebUrl = (bagIdToShare: string): string =>
+    `${window.location.origin}/create-torrent?bagId=${bagIdToShare}&tab=download`;
+
+  // Telegram-ссылка — тот же startapp-диплинк, что бот уже шлёт в
+  // DeeplinkUtils.generateTorrentDownloadLink (уведомления, кнопка
+  // "Скачать торрент"). Открытая внутри Telegram, она сама рендерится с
+  // кнопкой открытия мини-аппы в превью сообщения — в отличие от обычной
+  // веб-ссылки, которая показывает только текст.
+  const handleShareToTelegram = async (bagIdToShare: string) => {
+    const telegramUrl = MiniAppLinkGenerator.generateTorrentDownloadLink(bagIdToShare);
     const title = t('createTorrentCompleteShareTitle') || 'Файл на TON Storage';
     const text = t('createTorrentCompleteShareText') || 'Скачайте файл, который я только что разместил на TON Storage:';
-    await shareUrl(url, title, text, async () => {
+    await shareUrl(telegramUrl, title, text, async () => {
       try {
-        await navigator.clipboard.writeText(url);
+        await navigator.clipboard.writeText(telegramUrl);
         return true;
       } catch {
         return false;
       }
     });
+    setShareModalBagId(null);
+  };
+
+  const handleCopyShareLink = async (bagIdToShare: string) => {
+    try {
+      await navigator.clipboard.writeText(buildShareWebUrl(bagIdToShare));
+      setLinkCopied(true);
+      setTimeout(() => setLinkCopied(false), 2000);
+    } catch {
+      /* буфер недоступен — молча игнорируем, кнопка останется активной */
+    }
   };
 
   return (
@@ -856,10 +921,47 @@ const CreateTorrentPage: React.FC = () => {
 
         {tab === 'create' && (
           <>
-            <p style={{ fontSize: '12px', color: colors.textSecondary, marginBottom: '16px' }}>
+            <p style={{ fontSize: '12px', color: colors.textSecondary, marginBottom: '8px' }}>
               {t('createTorrentDescription') ||
                 'Всего 3 шага: загрузить файлы → выбрать провайдеров → запустить и оплатить.'}
             </p>
+            <div
+              onClick={() => setShowSanitizationInfo((v) => !v)}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                marginBottom: showSanitizationInfo ? '6px' : '16px',
+                cursor: 'pointer',
+                userSelect: 'none',
+              }}
+            >
+              <span
+                style={{
+                  width: '16px',
+                  height: '16px',
+                  borderRadius: '50%',
+                  border: `1px solid ${colors.textSecondary}`,
+                  color: colors.textSecondary,
+                  fontSize: '10px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0,
+                }}
+              >
+                i
+              </span>
+              <span style={{ fontSize: '11px', color: colors.textSecondary }}>
+                {t('createTorrentSanitizationShortLabel') || 'Метаданные, санитизация и валидация ваших данных'}
+              </span>
+            </div>
+            {showSanitizationInfo && (
+              <p style={{ fontSize: '11px', color: colors.textSecondary, opacity: 0.85, marginBottom: '16px' }}>
+                {t('createTorrentSanitizationScope') ||
+                  'Перед публикацией очищаем метаданные у изображений (JPEG/PNG/WebP/HEIC/TIFF/GIF/BMP) и аудио/видео (MP3/WAV/FLAC/M4A/AAC/OGG/MP4/MOV/MKV/WebM/AVI). Остальные форматы передаются без обработки — см. отметку на каждом файле.'}
+              </p>
+            )}
 
             <StepHeader n={1} title={t('createTorrentStep1') || 'Файлы'} done={files.length > 0} />
 
@@ -916,6 +1018,27 @@ const CreateTorrentPage: React.FC = () => {
                   >
                     <span style={{ color: colors.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, marginRight: '8px' }}>
                       {f.name}
+                    </span>
+                    <span
+                      title={
+                        isSanitizedFileName(f.name)
+                          ? (t('createTorrentSanitizedBadgeHint') || 'Метаданные будут очищены перед публикацией')
+                          : (t('createTorrentUnsanitizedBadgeHint') || 'Формат не обрабатывается — метаданные останутся как есть')
+                      }
+                      style={{
+                        fontSize: '10px',
+                        fontWeight: 700,
+                        padding: '2px 6px',
+                        borderRadius: '6px',
+                        marginRight: '8px',
+                        whiteSpace: 'nowrap',
+                        color: isSanitizedFileName(f.name) ? '#16A34A' : '#D97706',
+                        background: isSanitizedFileName(f.name) ? 'rgba(22,163,74,0.12)' : 'rgba(217,119,6,0.12)',
+                      }}
+                    >
+                      {isSanitizedFileName(f.name)
+                        ? `✓ ${t('createTorrentSanitizedBadge') || 'очистим метаданные'}`
+                        : `⚠ ${t('createTorrentUnsanitizedBadge') || 'без обработки'}`}
                     </span>
                     <span style={{ color: colors.textSecondary, marginRight: '8px', whiteSpace: 'nowrap' }}>
                       {formatBytes(f.size)}
@@ -1122,12 +1245,20 @@ const CreateTorrentPage: React.FC = () => {
             )}
 
             <button onClick={handleCreate} disabled={files.length === 0 || creating || oversizeProvider} style={primaryButtonStyle(files.length === 0 || creating || oversizeProvider)}>
-              {creating
+              {finalizing
+                ? `⏳ ${t('createTorrentProcessing') || 'Обрабатываем файлы (проверка, очистка метаданных)...'}`
+                : creating
                 ? `${t('createTorrentUploading') || 'Заливка'}... ${formatBytes(uploadedBytes)} / ${formatBytes(totalBytes)}`
                 : (t('createTorrentButton') || 'Создать bagID')}
             </button>
 
-            {creating && totalBytes > 0 && (
+            {finalizing && (
+              <p style={{ fontSize: '11px', color: colors.textSecondary, marginTop: '6px', textAlign: 'center' }}>
+                {t('createTorrentProcessingHint') || 'Это может занять до пары минут на больших файлах — не закрывайте страницу.'}
+              </p>
+            )}
+
+            {creating && !finalizing && totalBytes > 0 && (
               <div style={{ height: '4px', borderRadius: '2px', background: colors.border, marginTop: '6px', overflow: 'hidden' }}>
                 <div
                   style={{
@@ -1263,10 +1394,47 @@ const CreateTorrentPage: React.FC = () => {
 
         {tab === 'download' && (
           <>
-            <p style={{ fontSize: '12px', color: colors.textSecondary, marginBottom: '16px' }}>
+            <p style={{ fontSize: '12px', color: colors.textSecondary, marginBottom: '8px' }}>
               {t('createTorrentDownloadDescription') ||
                 'Введи bagID или имя домена/субдомена, привязанного к bagID — скачаем содержимое через демон TON Storage.'}
             </p>
+            <div
+              onClick={() => setShowDownloadRiskInfo((v) => !v)}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                marginBottom: showDownloadRiskInfo ? '6px' : '16px',
+                cursor: 'pointer',
+                userSelect: 'none',
+              }}
+            >
+              <span
+                style={{
+                  width: '16px',
+                  height: '16px',
+                  borderRadius: '50%',
+                  border: `1px solid ${colors.textSecondary}`,
+                  color: colors.textSecondary,
+                  fontSize: '10px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0,
+                }}
+              >
+                i
+              </span>
+              <span style={{ fontSize: '11px', color: colors.textSecondary }}>
+                {t('createTorrentDownloadRiskShortLabel') || 'Безопасность и ответственность при скачивании'}
+              </span>
+            </div>
+            {showDownloadRiskInfo && (
+              <p style={{ fontSize: '11px', color: colors.textSecondary, opacity: 0.85, marginBottom: '16px' }}>
+                {t('createTorrentDownloadRiskDisclaimer') ||
+                  'subdom не модерирует и не сканирует содержимое файлов на вирусы/уязвимости — скачиваете на свой страх и риск.'}
+              </p>
+            )}
 
             {showManualEntryHint && (
               <div
@@ -1391,6 +1559,26 @@ const CreateTorrentPage: React.FC = () => {
                           >
                             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
                               {f.name}
+                            </span>
+                            <span
+                              title={
+                                isSanitizedFileName(f.name)
+                                  ? (t('createTorrentSanitizedBadgeHintDownload') || 'Метаданные были очищены при публикации')
+                                  : (t('createTorrentUnsanitizedBadgeHintDownload') || 'Формат не обрабатывается платформой — скачиваете на свой страх и риск')
+                              }
+                              style={{
+                                fontSize: '10px',
+                                fontWeight: 700,
+                                padding: '2px 6px',
+                                borderRadius: '6px',
+                                whiteSpace: 'nowrap',
+                                color: isSanitizedFileName(f.name) ? '#16A34A' : '#DC2626',
+                                background: isSanitizedFileName(f.name) ? 'rgba(22,163,74,0.12)' : 'rgba(220,38,38,0.12)',
+                              }}
+                            >
+                              {isSanitizedFileName(f.name)
+                                ? `✓ ${t('createTorrentSanitizedBadge') || 'очистим метаданные'}`
+                                : `⚠ ${t('createTorrentRiskBadgeDownload') || 'на свой риск'}`}
                             </span>
                             <span style={{ color: colors.textSecondary, whiteSpace: 'nowrap' }}>{formatBytes(f.size)}</span>
                             {downloadDetails.completed && (
@@ -1551,6 +1739,93 @@ const CreateTorrentPage: React.FC = () => {
               }}
             >
               {t('createTorrentCompleteDoneButton') || 'Готово'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {shareModalBagId && (
+        <div
+          style={{
+            position: 'fixed',
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            backgroundColor: isDark ? 'rgba(0, 0, 0, 0.7)' : 'rgba(0, 0, 0, 0.5)',
+            zIndex: 10000,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '20px',
+          }}
+          onClick={() => setShareModalBagId(null)}
+        >
+          <div
+            style={{
+              backgroundColor: colors.background,
+              borderRadius: '16px',
+              padding: '24px',
+              maxWidth: '380px',
+              width: '100%',
+              border: `1px solid ${colors.border}`,
+              boxShadow: '0 10px 40px rgba(0, 0, 0, 0.3)',
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ fontSize: '40px', textAlign: 'center', marginBottom: '12px' }}>📤</div>
+            <h3
+              style={{
+                margin: '0 0 16px 0',
+                fontSize: '17px',
+                fontWeight: 700,
+                color: colors.text,
+                textAlign: 'center',
+              }}
+            >
+              {t('createTorrentShareChoiceTitle') || 'Как поделиться?'}
+            </h3>
+
+            <button
+              onClick={() => handleShareToTelegram(shareModalBagId)}
+              style={{ ...primaryButtonStyle(false), marginBottom: '8px' }}
+            >
+              ✈️ {t('createTorrentShareViaTelegram') || 'Поделиться в Telegram'}
+            </button>
+
+            <button
+              onClick={() => handleCopyShareLink(shareModalBagId)}
+              style={{
+                width: '100%',
+                background: 'transparent',
+                border: `1px solid ${colors.border}`,
+                color: colors.text,
+                borderRadius: '10px',
+                padding: '10px',
+                fontSize: '13px',
+                cursor: 'pointer',
+                marginBottom: '8px',
+              }}
+            >
+              {linkCopied
+                ? `✓ ${t('createTorrentCompleteCopied') || 'Скопировано!'}`
+                : `🔗 ${t('createTorrentCopyWebLink') || 'Скопировать веб-ссылку'}`}
+            </button>
+
+            <button
+              onClick={() => setShareModalBagId(null)}
+              style={{
+                width: '100%',
+                background: 'transparent',
+                border: 'none',
+                color: colors.textSecondary,
+                borderRadius: '10px',
+                padding: '8px',
+                fontSize: '13px',
+                cursor: 'pointer',
+              }}
+            >
+              {t('cancel') || 'Отмена'}
             </button>
           </div>
         </div>

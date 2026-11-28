@@ -131,6 +131,16 @@ export class MiniAppLinkGenerator {
     return `https://t.me/Ton_site_builder_bot?startapp=${encoded}`;
   }
 
+  // Зеркало DeeplinkUtils.generateTorrentDownloadLink на бэкенде
+  // (subdom-server/src/utils/tgBot-sqlite.ts) — та же startapp-ссылка,
+  // которую бот уже шлёт в своих уведомлениях/кнопке "Скачать торрент".
+  // Открытая в Telegram, она сама рендерится с кнопкой открытия
+  // мини-аппы — в отличие от обычной веб-ссылки (см. generateAppUrl),
+  // которая показывает только текст.
+  static generateTorrentDownloadLink(bagId: string): string {
+    return this.generateTelegramDeeplink('/create-torrent', { bagId, tab: 'download' });
+  }
+
   static generateAddSubdomainLink(zoneName: string, subdomainName?: string): string {
     const params: Record<string, string> = { zone: this.stripTonTld(zoneName) };
     if (subdomainName) {
