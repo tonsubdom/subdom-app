@@ -21,6 +21,7 @@ import { verifyTelegramInitData } from './utils/telegramInitData';
 import { generatePayload, verifyAdminProof, CheckProofRequest } from './utils/tonProof';
 import { createAdminToken, requireAdminAuth } from './utils/adminAuth';
 import { createBag, getBagDetails, addBag } from './utils/storageDaemon';
+import { sanitizeFileName, stripFileMetadata } from './utils/fileSanitize';
 import { startStorageDealsChecker } from './services/storageDealsChecker';
 import platformCacheRouter from './services/platformCache/routes';
 import { startPlatformCacheCrawler } from './services/platformCache/crawler';
@@ -1101,14 +1102,14 @@ app.post('/api/storage/upload-chunk', chunkUpload.single('chunk'), async (req, r
   try {
     const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId : '';
     const offset = Number(req.body?.offset);
-    const fileName = typeof req.body?.fileName === 'string' ? path.basename(req.body.fileName) : '';
+    const fileName = typeof req.body?.fileName === 'string' ? sanitizeFileName(req.body.fileName) : null;
     const chunk = req.file;
 
     if (!SESSION_ID_RE.test(sessionId)) {
       return res.status(400).json({ error: 'sessionId должен быть 64-символьной hex-строкой' });
     }
     if (!fileName) {
-      return res.status(400).json({ error: 'fileName обязателен' });
+      return res.status(400).json({ error: 'fileName обязателен и должен содержать только буквы/цифры/пробел/точку/дефис/подчёркивание' });
     }
     if (!Number.isInteger(offset) || offset < 0) {
       return res.status(400).json({ error: 'offset должен быть целым неотрицательным числом' });
@@ -1156,10 +1157,10 @@ app.post('/api/storage/finalize', async (req, res) => {
   const incomplete: Array<{ name: string; receivedBytes: number; expectedBytes: number }> = [];
 
   for (const f of files) {
-    const name = typeof f?.name === 'string' ? path.basename(f.name) : '';
+    const name = typeof f?.name === 'string' ? sanitizeFileName(f.name) : null;
     const expectedBytes = Number(f?.size);
     if (!name || !Number.isInteger(expectedBytes) || expectedBytes < 0) {
-      return res.status(400).json({ error: 'Каждый элемент files должен содержать name и size' });
+      return res.status(400).json({ error: 'Каждый элемент files должен содержать корректные name и size' });
     }
     const partPath = path.join(dir, `${name}.part`);
     let receivedBytes = 0;
@@ -1178,10 +1179,27 @@ app.post('/api/storage/finalize', async (req, res) => {
   }
 
   try {
+    const finalPaths: string[] = [];
     for (const f of files) {
-      const name = path.basename(f.name);
-      await fs.promises.rename(path.join(dir, `${name}.part`), path.join(dir, name));
+      const name = sanitizeFileName(f.name);
+      if (!name) throw new Error(`Некорректное имя файла: ${f.name}`);
+      const finalPath = path.join(dir, name);
+      await fs.promises.rename(path.join(dir, `${name}.part`), finalPath);
+      finalPaths.push(finalPath);
     }
+
+    // Очистка метаданных контента (EXIF/GPS у фото, ID3 и т.п. у аудио/
+    // видео) — ПОСЛЕ того как все файлы легли под финальными именами, но
+    // ДО createBag(): это последний момент перед тем, как контент станет
+    // частью неизменяемого bag'а. Fail-closed по явному решению юзера
+    // (Log.md 2026-11-28) — если обработка формата, который мы заявляем
+    // что чистим, не удалась, вся заливка отклоняется, а не публикуется
+    // с непроверенными метаданными (ловится общим catch ниже, который уже
+    // удаляет dir).
+    for (const finalPath of finalPaths) {
+      await stripFileMetadata(finalPath);
+    }
+
     // ВАЖНО: файлы НЕ удаляются сразу после finalize — tonutils-storage
     // продолжает раздавать bag пирам/провайдеру с этого же пути, это не
     // одноразовое хеширование. Место на диске освобождается позже,
