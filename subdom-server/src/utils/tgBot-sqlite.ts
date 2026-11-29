@@ -1860,6 +1860,7 @@ const LANG = {
     btnRegisterPromo: '🎁 Зарегать аккаунт',
     btnLearnToo: '🎓 Обучиться',
     btnShareTorrent: '📥 Поделиться',
+    torrentShareReady: '📥 Файл готов к раздаче — перешлите это сообщение, чтобы поделиться.',
 
     // Меню "Оператор" — доступ к Профилю/Торренту/Сайту по имени
     // субдомена прямо из бота, без захода в мини-апп.
@@ -2146,6 +2147,7 @@ const LANG = {
     btnRegisterPromo: '🎁 Register account',
     btnLearnToo: '🎓 Learn',
     btnShareTorrent: '📥 Share',
+    torrentShareReady: '📥 Your file is ready to seed — forward this message to share it.',
 
     btnOperator: '🛠 Operator',
     operatorMenuText: 'Choose a section:',
@@ -5219,6 +5221,32 @@ ${$.fieldRegisteredAt}: ${new Date().toLocaleString('ru-RU')}
   // пришёл оффер. В отличие от остальных Notification-методов выше это не
   // широковещательная рассылка по подпискам, а разовое сообщение конкретному
   // chat_id, поэтому не проверяем subscriptions и шлём напрямую.
+  // Личное сообщение владельцу bagID с настоящей инлайн-кнопкой (не
+  // нативный share sheet мини-аппы) — тот же паттерн, что уже используется
+  // в Operator-меню (generateTorrentDownloadLinkForDomain) и в публичных
+  // уведомлениях об оплате хранения (generateTorrentDownloadLink), только
+  // адресовано конкретному юзеру, чтобы он сам переслал сообщение, кому
+  // нужно. domain — если bagId был привязан к DNS-записи, ссылка ведёт по
+  // имени домена (человекочитаемо), иначе — по голому bagID.
+  async sendTorrentShareMessage(chatId: string, bagId: string, domain?: string): Promise<boolean> {
+    if (!this.isBotAvailable()) return false;
+    try {
+      const $ = this.t(chatId);
+      const link = domain
+        ? DeeplinkUtils.generateTorrentDownloadLinkForDomain(domain)
+        : DeeplinkUtils.generateTorrentDownloadLink(bagId);
+      const message = `${$.torrentShareReady}\n\n${domain ? domain : `<code>${bagId}</code>`}`;
+      await this.bot!.sendMessage(chatId, message, {
+        parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: [[{ text: $.btnShareTorrent, url: link }]] },
+      });
+      return true;
+    } catch (error) {
+      console.error('❌ Ошибка при отправке личного сообщения для шеринга торрента:', error);
+      return false;
+    }
+  }
+
   async sendBeneficiaryOfferNotification(chatId: string, zoneName: string, priceTon: number): Promise<void> {
     if (!this.isBotAvailable()) return;
     try {

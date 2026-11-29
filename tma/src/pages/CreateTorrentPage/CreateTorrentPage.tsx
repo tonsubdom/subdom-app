@@ -311,6 +311,14 @@ const CreateTorrentPage: React.FC = () => {
   const [bagIdCopied, setBagIdCopied] = useState(false);
   const [linkCopied, setLinkCopied] = useState(false);
   const [shareModalBagId, setShareModalBagId] = useState<string | null>(null);
+  // Домен, к которому привязан именно этот bagId (если привязка была) —
+  // известен только для своего только что созданного торрента (из
+  // domainInput/bindResult после finalizeDealSuccess), для чужого
+  // скачанного bagId всегда undefined.
+  const [shareModalDomain, setShareModalDomain] = useState<string | null>(null);
+  // Отправлено личным сообщением через бота (а не через нативный share
+  // sheet) — см. handleShareToTelegram, POST /api/storage/share-via-bot.
+  const [botShareSent, setBotShareSent] = useState(false);
 
   // ====== ВКЛАДКА "ЗАГРУЗИТЬ" (скачивание уже существующего bagID) ======
   const [downloadInput, setDownloadInput] = useState('');
@@ -1047,8 +1055,15 @@ const CreateTorrentPage: React.FC = () => {
   // теперь открывает выбор из двух вариантов вместо того, чтобы сразу
   // вызывать нативный share sheet — см. handleShareToTelegram/
   // handleCopyShareLink ниже.
-  const handleShareBagId = (bagIdToShare: string) => {
+  const handleShareBagId = (bagIdToShare: string, domain?: string) => {
     setShareModalBagId(bagIdToShare);
+    setShareModalDomain(domain || null);
+  };
+
+  const closeShareModal = () => {
+    setShareModalBagId(null);
+    setShareModalDomain(null);
+    setBotShareSent(false);
   };
 
   // Веб-ссылка (для копирования/шаринга вне Telegram, напр. в другие
@@ -1058,13 +1073,48 @@ const CreateTorrentPage: React.FC = () => {
   const buildShareWebUrl = (bagIdToShare: string): string =>
     `${window.location.origin}/create-torrent?bagId=${bagIdToShare}&tab=download`;
 
-  // Telegram-ссылка — тот же startapp-диплинк, что бот уже шлёт в
-  // DeeplinkUtils.generateTorrentDownloadLink (уведомления, кнопка
-  // "Скачать торрент"). Открытая внутри Telegram, она сама рендерится с
-  // кнопкой открытия мини-аппы в превью сообщения — в отличие от обычной
-  // веб-ссылки, которая показывает только текст.
+  // Сначала пробуем то же, что уже делает Operator-меню в боте: реальное
+  // личное сообщение с инлайн-кнопкой (не нативный share sheet) — только
+  // если у кошелька есть привязка к Telegram (telegram_wallet_links). Юзер
+  // сам форвардит это сообщение, куда нужно — так получается настоящая
+  // кнопка с именем домена в тексте, а не просто ссылка с автопревью.
+  // Если кошелёк не привязан (sent:false) или запрос не прошёл — падаем
+  // в прежний нативный share sheet мини-аппы как есть.
   const handleShareToTelegram = async (bagIdToShare: string) => {
-    const telegramUrl = MiniAppLinkGenerator.generateTorrentDownloadLink(bagIdToShare);
+    if (userAddress) {
+      try {
+        const res = await fetch(`${API_BASE_URL}/api/storage/share-via-bot`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            bagId: bagIdToShare,
+            domain: shareModalDomain || undefined,
+            ownerAddress: userAddress,
+          }),
+        });
+        const data = res.ok ? await res.json().catch(() => null) : null;
+        if (data?.sent) {
+          setBotShareSent(true);
+          setTimeout(() => {
+            setBotShareSent(false);
+            setShareModalBagId(null);
+            setShareModalDomain(null);
+          }, 1500);
+          return;
+        }
+      } catch {
+        // сеть легла — не блокируем юзера, падаем в share sheet ниже
+      }
+    }
+
+    // Telegram-ссылка — тот же startapp-диплинк, что бот уже шлёт в
+    // DeeplinkUtils.generateTorrentDownloadLink[ForDomain] (уведомления,
+    // кнопка "Скачать торрент"). Открытая внутри Telegram, она сама
+    // рендерится с кнопкой открытия мини-аппы в превью сообщения — в
+    // отличие от обычной веб-ссылки, которая показывает только текст.
+    const telegramUrl = shareModalDomain
+      ? MiniAppLinkGenerator.generateTorrentDownloadLinkForDomain(shareModalDomain)
+      : MiniAppLinkGenerator.generateTorrentDownloadLink(bagIdToShare);
     const title = t('createTorrentCompleteShareTitle') || 'Файл на TON Storage';
     const text = t('createTorrentCompleteShareText') || 'Скачайте файл, который я только что разместил на TON Storage:';
     await shareUrl(telegramUrl, title, text, async () => {
@@ -1076,6 +1126,7 @@ const CreateTorrentPage: React.FC = () => {
       }
     });
     setShareModalBagId(null);
+    setShareModalDomain(null);
   };
 
   const handleCopyShareLink = async (bagIdToShare: string) => {
@@ -1920,7 +1971,7 @@ const CreateTorrentPage: React.FC = () => {
             )}
 
             <button
-              onClick={() => handleShareBagId(bagId)}
+              onClick={() => handleShareBagId(bagId, bindResult === 'success' ? domainInput.trim() : undefined)}
               style={{ ...primaryButtonStyle(false), marginBottom: '8px' }}
             >
               📤 {t('createTorrentCompleteShareButton') || 'Поделиться'}
@@ -1960,7 +2011,7 @@ const CreateTorrentPage: React.FC = () => {
             justifyContent: 'center',
             padding: '20px',
           }}
-          onClick={() => setShareModalBagId(null)}
+          onClick={closeShareModal}
         >
           <div
             style={{
@@ -1989,9 +2040,12 @@ const CreateTorrentPage: React.FC = () => {
 
             <button
               onClick={() => handleShareToTelegram(shareModalBagId)}
-              style={{ ...primaryButtonStyle(false), marginBottom: '8px' }}
+              disabled={botShareSent}
+              style={{ ...primaryButtonStyle(botShareSent), marginBottom: '8px' }}
             >
-              ✈️ {t('createTorrentShareViaTelegram') || 'Поделиться в Telegram'}
+              {botShareSent
+                ? `✓ ${t('createTorrentShareSentToBot') || 'Отправлено вам в Telegram!'}`
+                : `✈️ ${t('createTorrentShareViaTelegram') || 'Поделиться в Telegram'}`}
             </button>
 
             <button
@@ -2014,7 +2068,7 @@ const CreateTorrentPage: React.FC = () => {
             </button>
 
             <button
-              onClick={() => setShareModalBagId(null)}
+              onClick={closeShareModal}
               style={{
                 width: '100%',
                 background: 'transparent',

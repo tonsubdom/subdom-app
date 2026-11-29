@@ -1311,6 +1311,37 @@ app.post('/api/storage/deals', (req, res) => {
   return;
 });
 
+// Кнопка "Поделиться" в мини-аппе — если у владельца кошелёк привязан к
+// Telegram (telegram_wallet_links, см. POST /api/users/telegram-link),
+// бот шлёт ему личное сообщение с настоящей инлайн-кнопкой, которое он
+// сам форвардит куда нужно. Если не привязан — sent:false, фронт падает
+// обратно на нативный share sheet мини-аппы (ссылка без кнопки).
+app.post('/api/storage/share-via-bot', async (req, res) => {
+  try {
+    const bagId = typeof req.body?.bagId === 'string' ? req.body.bagId.trim() : '';
+    const domain = typeof req.body?.domain === 'string' ? req.body.domain.trim() : undefined;
+    const ownerAddress = typeof req.body?.ownerAddress === 'string' ? req.body.ownerAddress.trim() : '';
+    if (!BAG_ID_RE.test(bagId) || !ownerAddress) {
+      return res.status(400).json({ error: 'bagId и ownerAddress обязательны' });
+    }
+
+    const normalizedOwner = ownerAddress.toLowerCase();
+    const link = req.db
+      .prepare('SELECT chatId FROM telegram_wallet_links WHERE walletAddress = ?')
+      .get(normalizedOwner) as { chatId: string } | undefined;
+
+    if (!link?.chatId) {
+      return res.json({ sent: false });
+    }
+
+    const sent = await telegramBot.sendTorrentShareMessage(link.chatId, bagId, domain);
+    return res.json({ sent });
+  } catch (error: any) {
+    console.error('❌ Ошибка при шеринге торрента через бота:', error);
+    return res.status(500).json({ error: error?.message || 'Failed to share via bot' });
+  }
+});
+
 const DOWNLOADS_DIR = path.join(STORAGE_UPLOADS_PATH, 'downloads');
 
 // Скачивание УЖЕ СУЩЕСТВУЮЩЕГО bag'а по bagID (не создание нового) — для
