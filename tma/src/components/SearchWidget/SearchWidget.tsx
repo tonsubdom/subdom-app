@@ -13,6 +13,7 @@ import { useTheme } from '@/contexts/ThemeContext';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { isRealTelegramEnv } from '@/mockEnv';
 import { tonsiteToGatewayUrl } from '@/utils/tonUtils';
+import { hapticImpact } from '@/utils/haptics';
 
 // Событие, которым SearchWidget просит ProfileWidget открыться — сам
 // ProfileWidget держит isExpanded как локальный стейт, лезть в его (и без
@@ -259,7 +260,10 @@ export const SearchWidget: React.FC = () => {
           />
         )}
         <button
-          onClick={() => setOpen((v) => !v)}
+          onClick={() => {
+            hapticImpact('light');
+            setOpen((v) => !v);
+          }}
           title={t('searchWidgetTitle') || 'Поиск'}
           style={{
             flexShrink: 0,
@@ -272,7 +276,11 @@ export const SearchWidget: React.FC = () => {
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
+            transition: 'transform 0.1s ease',
           }}
+          onPointerDown={(e) => { e.currentTarget.style.transform = 'scale(0.9)'; }}
+          onPointerUp={(e) => { e.currentTarget.style.transform = 'scale(1)'; }}
+          onPointerLeave={(e) => { e.currentTarget.style.transform = 'scale(1)'; }}
         >
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
             <circle cx="11" cy="11" r="7" stroke={colors.text} strokeWidth="2" />

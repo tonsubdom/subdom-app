@@ -7,6 +7,7 @@ import { useLanguage } from '@/contexts/LanguageContext';
 import { useUser } from '@/contexts/UserContext';
 import { apiService } from '@/services/api';
 import ConnectWalletPrompt from '@/components/ConnectWalletPrompt/ConnectWalletPrompt';
+import { hapticImpact } from '@/utils/haptics';
 
 interface Message {
   id: string;
@@ -326,6 +327,7 @@ const ChatWidget: React.FC = () => {
       {/* Floating button */}
       <div
         onClick={() => {
+          hapticImpact('light');
           setIsOpen(true);
         }}
         style={{
@@ -352,6 +354,9 @@ const ChatWidget: React.FC = () => {
           e.currentTarget.style.transform = "scale(1)";
           e.currentTarget.style.boxShadow = `0 4px 12px ${colors.shadow}`;
         }}
+        onPointerDown={(e) => { e.currentTarget.style.transform = "scale(0.9)"; }}
+        onPointerUp={(e) => { e.currentTarget.style.transform = "scale(1)"; }}
+        onPointerLeave={(e) => { e.currentTarget.style.transform = "scale(1)"; }}
       >
         <svg
           width="32"

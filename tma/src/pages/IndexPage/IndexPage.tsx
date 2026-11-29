@@ -5,6 +5,7 @@ import Lottie from "lottie-react";
 import { useTonWallet } from '@tonconnect/ui-react';
 import { Link } from "@/components/Link/Link.tsx";
 import { Page } from "@/components/Page";
+import { hapticImpact } from "@/utils/haptics";
 import { useLanguage } from '@/contexts/LanguageContext';
 import { useTheme } from '@/contexts/ThemeContext';
 import { useTutorial } from '@/contexts/TutorialContext';
@@ -291,7 +292,7 @@ const Card: React.FC<CardProps & { isDark: boolean } & CardTutorialProps> = ({
           fontSize: "14px",
           fontWeight: "600",
           cursor: "pointer",
-          transition: "all 0.3s ease",
+          transition: "transform 0.1s ease, box-shadow 0.3s ease",
         };
         const hoverHandlers = {
           onMouseOver: (e: React.MouseEvent<HTMLButtonElement>) => {
@@ -304,14 +305,39 @@ const Card: React.FC<CardProps & { isDark: boolean } & CardTutorialProps> = ({
             e.currentTarget.style.transform = "translateY(0)";
             e.currentTarget.style.boxShadow = "none";
           },
+          // Короткое "сжатие" ровно на момент тактильного отклика (см.
+          // hapticImpact в onClick ниже) — визуально резонирует с вибрацией,
+          // а не просто откликается после отпускания.
+          onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
+            e.currentTarget.style.transform = "scale(0.95)";
+          },
+          onPointerUp: (e: React.PointerEvent<HTMLButtonElement>) => {
+            e.currentTarget.style.transform = "scale(1)";
+          },
+          onPointerLeave: (e: React.PointerEvent<HTMLButtonElement>) => {
+            e.currentTarget.style.transform = "scale(1)";
+          },
         };
 
         return disabledNoWallet ? (
-          <button style={buttonStyle} {...hoverHandlers} onClick={onDisabledClick}>
+          <button
+            style={buttonStyle}
+            {...hoverHandlers}
+            onClick={() => {
+              hapticImpact('light');
+              onDisabledClick?.();
+            }}
+          >
             {actionText}
           </button>
         ) : (
-          <Link to={to} onClick={onTutorialClick}>
+          <Link
+            to={to}
+            onClick={() => {
+              hapticImpact('light');
+              onTutorialClick?.();
+            }}
+          >
             <button style={buttonStyle} {...hoverHandlers}>
               {actionText}
             </button>

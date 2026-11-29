@@ -14,6 +14,7 @@ import { LengthRevealCard } from '@/components/PromoRevealModal/LengthRevealCard
 import { TutorialProgressPanel } from '@/components/Tutorial/TutorialProgressPanel';
 import { TutorialMasteryCard } from '@/components/Tutorial/TutorialMasteryCard';
 import ConnectWalletPrompt from '@/components/ConnectWalletPrompt/ConnectWalletPrompt';
+import { hapticImpact } from '@/utils/haptics';
 
 const WIDGET_SIZE = 60;
 
@@ -67,6 +68,7 @@ export const TutorialEntryWidget: React.FC = () => {
   };
 
   const handleWidgetClick = () => {
+    hapticImpact('light');
     if (tutorial.rewardGranted) {
       // Раньше тут была только сухая тулза "Обучение уже пройдено" — юзер,
       // который прошёл тур ДО того, как появилась карточка "Освоился",
@@ -100,7 +102,11 @@ export const TutorialEntryWidget: React.FC = () => {
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
+          transition: 'transform 0.1s ease',
         }}
+        onPointerDown={(e) => { e.currentTarget.style.transform = 'scale(0.9)'; }}
+        onPointerUp={(e) => { e.currentTarget.style.transform = 'scale(1)'; }}
+        onPointerLeave={(e) => { e.currentTarget.style.transform = 'scale(1)'; }}
       >
         {/* Контурная "шапка выпускника" — тем же стилем (stroke=colors.text,
             без заливки), что и лупа в SearchWidget, эмодзи 🎓 плохо видно на

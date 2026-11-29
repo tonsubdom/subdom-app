@@ -2342,6 +2342,7 @@ import { ShareButton } from "@/components/ShareButton/ShareButton";
 import { TutorialTooltip } from "@/components/Tutorial/TutorialTooltip";
 import { useTutorial } from "@/contexts/TutorialContext";
 import { OPEN_PROFILE_WIDGET_EVENT, CLOSE_PROFILE_WIDGET_EVENT } from "@/components/SearchWidget/SearchWidget";
+import { hapticImpact } from "@/utils/haptics";
 
 // ====================================================================
 // КОНСТАНТЫ
@@ -4464,10 +4465,7 @@ const ProfileWidget: React.FC = () => {
     const [pressed, setPressed] = useState(false);
     const press = () => {
       setPressed(true);
-      const telegram = (window as unknown as {
-        Telegram?: { WebApp?: { HapticFeedback?: { impactOccurred?: (style: string) => void } } };
-      }).Telegram;
-      telegram?.WebApp?.HapticFeedback?.impactOccurred?.("medium");
+      hapticImpact('medium');
     };
     const release = () => setPressed(false);
     return (
@@ -6515,7 +6513,10 @@ const ProfileWidget: React.FC = () => {
       {/* Кнопка открытия */}
       {!isExpanded && (
         <div
-          onClick={() => setIsExpanded(true)}
+          onClick={() => {
+            hapticImpact('light');
+            setIsExpanded(true);
+          }}
           style={{
             position: "fixed",
             bottom: "80px",
@@ -6540,6 +6541,9 @@ const ProfileWidget: React.FC = () => {
             e.currentTarget.style.transform = "scale(1)";
             e.currentTarget.style.boxShadow = `0 4px 12px ${colors.shadow}`;
           }}
+          onPointerDown={(e) => { e.currentTarget.style.transform = "scale(0.9)"; }}
+          onPointerUp={(e) => { e.currentTarget.style.transform = "scale(1)"; }}
+          onPointerLeave={(e) => { e.currentTarget.style.transform = "scale(1)"; }}
           title="Профиль"
         >
           <svg
