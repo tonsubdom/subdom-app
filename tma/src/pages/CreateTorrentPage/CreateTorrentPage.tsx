@@ -431,6 +431,22 @@ const CreateTorrentPage: React.FC = () => {
     .map((p) => `${p.location?.country || '?'} (${formatBytes(p.max_bag_size_bytes)})`)
     .join(', ');
 
+  // max_span провайдера (из mytonprovider.org) — реальный предел того,
+  // сколько секунд он готов держать раздачу по ОДНОЙ сделке. Раньше это
+  // поле передавалось в контракт (maxSpanSeconds), но нигде не сравнивалось
+  // с выбранным "Сколько дней хранить" — можно было выбрать 10 лет у
+  // провайдера, который реально держит сделки, скажем, месяц, и условия
+  // сделки не соответствовали бы тому, что провайдер на самом деле обязался
+  // выполнять.
+  const SECONDS_PER_DAY = 86400;
+  const exceedsMaxSpanProvider =
+    selectedProviderObjs.length > 0 &&
+    selectedProviderObjs.some((p) => days * SECONDS_PER_DAY > p.max_span);
+  const exceedsMaxSpanProviderNames = selectedProviderObjs
+    .filter((p) => days * SECONDS_PER_DAY > p.max_span)
+    .map((p) => `${p.location?.country || '?'} (${Math.floor(p.max_span / SECONDS_PER_DAY)} ${t('createTorrentDays') || 'дн.'})`)
+    .join(', ');
+
   const colors = {
     text: isDark ? '#F9FAFB' : '#1F2937',
     textSecondary: isDark ? '#9CA3AF' : '#6B7280',
@@ -679,6 +695,39 @@ const CreateTorrentPage: React.FC = () => {
   // финализирует bag на бэкенде. Повторный вызов (например, после разрыва
   // сети — юзер просто снова жмёт "Создать") продолжает ту же сессию с
   // места, где данные реально долетели, а не с нуля.
+  // Полный сброс вкладки "Создать" к начальному виду — по кнопке "Готово"
+  // в модалке успеха. Раньше модалка просто закрывалась (setShowCompleteModal
+  // false), а страница под ней оставалась в состоянии "всё готово": файлы,
+  // bagId, провайдеры — всё как было. Кнопка оплаты была задизейблена
+  // (dealSent), так что повторно заплатить было уже не получилось бы, но
+  // сама страница выглядела незаконченной — не было ясно, что можно
+  // начинать новый торрент с чистого листа.
+  const resetCreateFlow = () => {
+    setShowCompleteModal(false);
+    setFiles([]);
+    setDragActive(false);
+    setDescription('');
+    setDays(30);
+    setDaysInput('30');
+    setCreating(false);
+    setUploadedBytes(0);
+    setFinalizing(false);
+    setBagId(null);
+    setBagDetails(null);
+    setCreateError(null);
+    setBindImmediately(false);
+    setDomainInput('');
+    setBinding(false);
+    setBindResult(null);
+    setBindMessage(null);
+    setDealPreparing(false);
+    setDealError(null);
+    setDealContractAddress(null);
+    setDealSent(false);
+    setBagIdCopied(false);
+    setSelectedProviders([]);
+  };
+
   const handleCreate = async () => {
     if (files.length === 0 || creating) return;
     setCreating(true);
@@ -735,9 +784,12 @@ const CreateTorrentPage: React.FC = () => {
       const details = await fetchBagDetails(data.bagId);
       setBagDetails(details);
 
-      if (bindImmediately && domainInput.trim()) {
-        await handleBind(data.bagId);
-      }
+      // Привязка к домену сознательно НЕ делается здесь — bagId на этом
+      // шаге ещё никем не раздаётся (провайдеры ещё не оплачены). Если
+      // привязать DNS-запись уже тут и юзер не дойдёт до оплаты (или она
+      // не пройдёт), домен будет указывать на файл, который физически
+      // нигде не хранится. Привязка перенесена в finalizeDealSuccess —
+      // после подтверждённой оплаты, см. handleDeploy.
     } catch (e: any) {
       track('torrent_creation_failed', { reason: String(e?.message || 'unknown').slice(0, 120) });
       setCreateError(
@@ -750,9 +802,12 @@ const CreateTorrentPage: React.FC = () => {
   };
 
   // ====== ПРИВЯЗКА bagID В DNS ======
-  const handleBind = async (bagIdOverride?: string) => {
+  // Возвращает true/false — явный результат звонка, а не состояние бы
+  // прочитали из bindResult сразу после await в том же асинхронном вызове
+  // (устаревшее значение из замыкания, setState не применяется синхронно).
+  const handleBind = async (bagIdOverride?: string): Promise<boolean> => {
     const id = bagIdOverride || bagId;
-    if (!id || !domainInput.trim() || !userAddress) return;
+    if (!id || !domainInput.trim() || !userAddress) return false;
     setBinding(true);
     setBindResult(null);
     setBindMessage(null);
@@ -787,9 +842,11 @@ const CreateTorrentPage: React.FC = () => {
       setBindResult('success');
       setBindMessage(null);
       void result;
+      return true;
     } catch (e: any) {
       setBindResult('error');
       setBindMessage(e?.message || 'Ошибка привязки bagID');
+      return false;
     } finally {
       setBinding(false);
     }
@@ -852,6 +909,14 @@ const CreateTorrentPage: React.FC = () => {
       console.error('Не удалось зарегистрировать storage-сделку на бэкенде:', e);
     }
 
+    // Привязка к домену — только теперь, когда провайдеры реально оплачены
+    // и сделка подтверждена на чейне (см. комментарий в handleCreate). Явный
+    // булев результат звонка, а не bindResult из стейта — тот не успел бы
+    // обновиться синхронно к следующей строке этого же async-вызова.
+    const bound = bindImmediately && domainInput.trim() && bagId
+      ? await handleBind(bagId)
+      : false;
+
     setDealSent(true);
     setShowCompleteModal(true);
 
@@ -871,7 +936,7 @@ const CreateTorrentPage: React.FC = () => {
       storageDays: days,
       totalCostTon: formatTon(totalCostNanoTon),
       ownerAddress: userAddress!,
-      boundTo: bindResult === 'success' ? domainInput.trim() : undefined,
+      boundTo: bound ? domainInput.trim() : undefined,
     });
   };
 
@@ -947,7 +1012,7 @@ const CreateTorrentPage: React.FC = () => {
     }
   };
 
-  const canDeploy = selectedProviderObjs.length > 0 && !!bagId && !!bagDetails && !!userAddress && !oversizeProvider && !dealSent;
+  const canDeploy = selectedProviderObjs.length > 0 && !!bagId && !!bagDetails && !!userAddress && !oversizeProvider && !exceedsMaxSpanProvider && !dealSent;
 
   // Кнопка "Поделиться" (и в завершающей модалке, и во вкладке "Скачать")
   // теперь открывает выбор из двух вариантов вместо того, чтобы сразу
@@ -1300,6 +1365,11 @@ const CreateTorrentPage: React.FC = () => {
                     {t('createTorrentTooBigForProvider') || 'Больше лимита у'}: {oversizeProviderNames}
                   </div>
                 )}
+                {exceedsMaxSpanProvider && (
+                  <div style={{ fontSize: '11px', color: colors.error, marginTop: '4px' }}>
+                    {t('createTorrentExceedsMaxSpan') || 'Дольше реального максимума у'}: {exceedsMaxSpanProviderNames}
+                  </div>
+                )}
               </div>
             )}
 
@@ -1334,7 +1404,12 @@ const CreateTorrentPage: React.FC = () => {
               />
             )}
 
-            <button onClick={handleCreate} disabled={files.length === 0 || creating || oversizeProvider} style={primaryButtonStyle(files.length === 0 || creating || oversizeProvider)}>
+            {/* После получения bagId этот шаг закрыт — кнопка "Оплатить" ниже
+                становится единственным живым действием. Раньше обе кнопки
+                оставались активны одновременно, что путало: непонятно, какую
+                нажимать дальше (и повторный клик "Создать" на уже готовый
+                bagId не давал ничего нового, только сбивал с толку). */}
+            <button onClick={handleCreate} disabled={files.length === 0 || creating || oversizeProvider || !!bagId} style={primaryButtonStyle(files.length === 0 || creating || oversizeProvider || !!bagId)}>
               {finalizing ? (
                 `⏳ ${t('createTorrentProcessing') || 'Обрабатываем файлы (проверка, очистка метаданных)...'}`
               ) : creating ? (
@@ -1715,7 +1790,7 @@ const CreateTorrentPage: React.FC = () => {
             justifyContent: 'center',
             padding: '20px',
           }}
-          onClick={() => setShowCompleteModal(false)}
+          onClick={resetCreateFlow}
         >
           <div
             style={{
@@ -1823,7 +1898,7 @@ const CreateTorrentPage: React.FC = () => {
             </button>
 
             <button
-              onClick={() => setShowCompleteModal(false)}
+              onClick={resetCreateFlow}
               style={{
                 width: '100%',
                 background: 'transparent',
