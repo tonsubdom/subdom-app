@@ -272,6 +272,12 @@ const CreateTorrentPage: React.FC = () => {
   const [dragActive, setDragActive] = useState(false);
   const [description, setDescription] = useState('');
   const [days, setDays] = useState<number>(30);
+  // Текстовый буфер поля "дней" — отдельно от числового days. Раньше
+  // value={days} + onChange, который сразу коэрсил '' в 1 через `|| 1`,
+  // не давал очистить поле: стирание цифр мгновенно откатывалось на "1",
+  // и дальше юзер печатал новое число ПОСЛЕ этой приклеенной "1". Теперь
+  // поле свободно редактируется как текст, число фиксируется на blur.
+  const [daysInput, setDaysInput] = useState<string>('30');
 
   const [creating, setCreating] = useState(false);
   const [uploadedBytes, setUploadedBytes] = useState(0);
@@ -484,6 +490,21 @@ const CreateTorrentPage: React.FC = () => {
     cursor: 'pointer',
     userSelect: 'none',
   });
+
+  // Переводы хранят список пунктов дровера санитизации как строки,
+  // разделённые "\n" (один пункт — одна строка) — рендерим каждую как
+  // отдельную строку с жирной точкой-маркером и отступом, а не сплошным
+  // абзацем с "1)/2)" внутри текста.
+  const renderBulletList = (text: string) => (
+    <>
+      {text.split('\n').filter(Boolean).map((line, i) => (
+        <div key={i} style={{ display: 'flex', gap: '8px', marginBottom: '8px', alignItems: 'flex-start' }}>
+          <span style={{ color: '#D97706', fontWeight: 700, flexShrink: 0 }}>•</span>
+          <span>{line}</span>
+        </div>
+      ))}
+    </>
+  );
 
   const inputStyle: React.CSSProperties = {
     width: '100%',
@@ -775,6 +796,85 @@ const CreateTorrentPage: React.FC = () => {
   };
 
   // ====== ОПЛАТА ПРОВАЙДЕРУ (реальный storage-contract) ======
+  // Адрес storage-contract'а детерминирован только по (bagId, владелец,
+  // размер файла, merkle-хеш) — провайдеры/дни в stateInit не участвуют
+  // (см. storageContract.ts, buildStorageDataCell). Значит повторный заход
+  // на этот шаг (например, после того как Telegram выгрузил WebView во
+  // время подтверждения в кошельке и стейт приложения потерялся) всегда
+  // считает ТОТ ЖЕ адрес — можно спросить у чейна напрямую, был ли он уже
+  // задеплоен/профинансирован, вместо того чтобы доверять какому-либо
+  // клиентскому стейту/localStorage (который юзер мог бы подделать).
+  const checkStorageDealStatus = async (
+    address: Address,
+    testnet: boolean
+  ): Promise<'active' | 'uninitialized' | 'unknown'> => {
+    try {
+      const network = testnet ? 'testnet' : 'mainnet';
+      const url = new URL(`${API_BASE_URL}/api/toncenter-proxy/${network}/api/v3/addressInformation`, window.location.origin);
+      url.searchParams.append('address', address.toString({ bounceable: true, testOnly: testnet }));
+      url.searchParams.append('use_v2', 'true');
+      const res = await fetch(url.toString());
+      if (!res.ok) return 'unknown';
+      const data = await res.json();
+      return data?.status === 'active' ? 'active' : 'uninitialized';
+    } catch {
+      return 'unknown';
+    }
+  };
+
+  // Общий "хвост" успеха — вызывается и после реальной отправки транзакции,
+  // и когда пропускаем отправку, потому что контракт уже активен на чейне.
+  const finalizeDealSuccess = async (
+    deal: ReturnType<typeof prepareStorageDeal>,
+    providerDeals: StorageProviderDeal[]
+  ) => {
+    // Регистрируем сделку на бэкенде — без этого storageDealsChecker не
+    // узнает, каких провайдеров ждать перед тем, как освободить диск (см.
+    // services/storageDealsChecker.ts). Идемпотентно (UPDATE по bagId) —
+    // безопасно звать повторно. Если вызов не удался — сама сделка на чейне
+    // всё равно живая, просто автоочистка не сработает; не блокируем юзера.
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/storage/deals`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          bagId,
+          contractAddress: deal.contractAddress.toString({ bounceable: true, testOnly: isTestnet }),
+          providers: providerDeals.map((p) => ({ pubkey: p.pubkey, address: p.address })),
+          isTestnet,
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        console.error('Не удалось зарегистрировать storage-сделку на бэкенде:', err?.error);
+      }
+    } catch (e) {
+      console.error('Не удалось зарегистрировать storage-сделку на бэкенде:', e);
+    }
+
+    setDealSent(true);
+    setShowCompleteModal(true);
+
+    // Торрент считается реально "созданным" только теперь — раньше (на
+    // одном лишь bagID без оплаты провайдерам) шаг обучалки засчитывался
+    // преждевременно, до того как файлы реально начинали где-то храниться.
+    if (tutorial.active && !tutorial.isStepDone('torrent_created') && bagId) {
+      tutorial.recordStep('torrent_created', domainInput.trim() || bagId);
+    }
+
+    apiService.setNetwork(isTestnet);
+    apiService.notifyStorageDealCreated({
+      bagId: bagId!,
+      contractAddress: deal.contractAddress.toString({ bounceable: true, testOnly: isTestnet }),
+      providerCount: providerDeals.length,
+      fileSizeBytes: bagDetails!.bag_size,
+      storageDays: days,
+      totalCostTon: formatTon(totalCostNanoTon),
+      ownerAddress: userAddress!,
+      boundTo: bindResult === 'success' ? domainInput.trim() : undefined,
+    });
+  };
+
   const handleDeploy = async () => {
     if (selectedProviderObjs.length === 0 || !bagId || !bagDetails || !userAddress || dealPreparing) return;
     setDealPreparing(true);
@@ -800,6 +900,24 @@ const CreateTorrentPage: React.FC = () => {
       );
       setDealContractAddress(deal.contractAddress);
 
+      const dealStatus = await checkStorageDealStatus(deal.contractAddress, isTestnet);
+      if (dealStatus === 'unknown') {
+        setDealError(
+          t('createTorrentDealStatusCheckFailed') ||
+            'Не удалось проверить статус контракта в блокчейне — попробуйте ещё раз через несколько секунд, прежде чем оплачивать повторно.'
+        );
+        return;
+      }
+      if (dealStatus === 'active') {
+        // Контракт уже задеплоен и профинансирован раньше — скорее всего
+        // предыдущая попытка оплаты прошла, но приложение потеряло стейт
+        // при возврате из кошелька (см. комментарий у checkStorageDealStatus).
+        // Вторую транзакцию не отправляем.
+        track('torrent_deal_already_deployed');
+        await finalizeDealSuccess(deal, providerDeals);
+        return;
+      }
+
       const result = await TransactionService.sendTransaction(
         tonConnectUI,
         {
@@ -819,52 +937,8 @@ const CreateTorrentPage: React.FC = () => {
         return;
       }
 
-      // Регистрируем сделку на бэкенде — без этого storageDealsChecker не
-      // узнает, каких провайдеров ждать перед тем, как освободить диск (см.
-      // services/storageDealsChecker.ts). Если этот вызов не удался — сама
-      // сделка на чейне всё равно живая, просто автоочистка не сработает;
-      // не блокируем юзера ошибкой, только логируем.
-      try {
-        const res = await fetch(`${API_BASE_URL}/api/storage/deals`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            bagId,
-            contractAddress: deal.contractAddress.toString({ bounceable: true, testOnly: isTestnet }),
-            providers: providerDeals.map((p) => ({ pubkey: p.pubkey, address: p.address })),
-            isTestnet,
-          }),
-        });
-        if (!res.ok) {
-          const err = await res.json().catch(() => ({}));
-          console.error('Не удалось зарегистрировать storage-сделку на бэкенде:', err?.error);
-        }
-      } catch (e) {
-        console.error('Не удалось зарегистрировать storage-сделку на бэкенде:', e);
-      }
-
       track('torrent_deal_sent');
-      setDealSent(true);
-      setShowCompleteModal(true);
-
-      // Торрент считается реально "созданным" только теперь — раньше (на
-      // одном лишь bagID без оплаты провайдерам) шаг обучалки засчитывался
-      // преждевременно, до того как файлы реально начинали где-то храниться.
-      if (tutorial.active && !tutorial.isStepDone('torrent_created')) {
-        tutorial.recordStep('torrent_created', domainInput.trim() || bagId);
-      }
-
-      apiService.setNetwork(isTestnet);
-      apiService.notifyStorageDealCreated({
-        bagId,
-        contractAddress: deal.contractAddress.toString({ bounceable: true, testOnly: isTestnet }),
-        providerCount: providerDeals.length,
-        fileSizeBytes: bagDetails.bag_size,
-        storageDays: days,
-        totalCostTon: formatTon(totalCostNanoTon),
-        ownerAddress: userAddress,
-        boundTo: bindResult === 'success' ? domainInput.trim() : undefined,
-      });
+      await finalizeDealSuccess(deal, providerDeals);
     } catch (e: any) {
       track('torrent_deal_failed', { reason: String(e?.message || 'unknown').slice(0, 120) });
       setDealError(e?.message || 'Ошибка отправки транзакции');
@@ -873,7 +947,7 @@ const CreateTorrentPage: React.FC = () => {
     }
   };
 
-  const canDeploy = selectedProviderObjs.length > 0 && !!bagId && !!bagDetails && !!userAddress && !oversizeProvider;
+  const canDeploy = selectedProviderObjs.length > 0 && !!bagId && !!bagDetails && !!userAddress && !oversizeProvider && !dealSent;
 
   // Кнопка "Поделиться" (и в завершающей модалке, и во вкладке "Скачать")
   // теперь открывает выбор из двух вариантов вместо того, чтобы сразу
@@ -960,10 +1034,12 @@ const CreateTorrentPage: React.FC = () => {
               <span style={{ fontSize: '10px', color: '#D97706' }}>{showSanitizationInfo ? '▲' : '▼'}</span>
             </div>
             {showSanitizationInfo && (
-              <p style={{ fontSize: '11px', color: colors.textSecondary, opacity: 0.85, marginBottom: '16px' }}>
-                {t('createTorrentSanitizationScope') ||
-                  'Перед публикацией очищаем метаданные контента по 2 категориям: 1) Фото и аудио/видео (JPEG/PNG/WebP/HEIC/TIFF/GIF/BMP, MP3/WAV/FLAC/M4A/AAC/OGG/MP4/MOV/MKV/WebM/AVI) — метаданные (GPS, автор, устройство и т.п.) стираются полностью. 2) Документы (PDF/DOCX/XLSX/PPTX) — удаляются только свойства-метаданные (автор, компания), содержимое самого документа не проверяется и не меняется. Остальные форматы (включая архивы) передаются без обработки — платформа не сканирует содержимое файлов ни у одной категории, см. отметку на каждом файле.'}
-              </p>
+              <div style={{ fontSize: '11px', color: colors.textSecondary, opacity: 0.85, marginBottom: '16px' }}>
+                {renderBulletList(
+                  t('createTorrentSanitizationScope') ||
+                    'Имя файла — у всех файлов очищается от скрытых/направление-меняющих символов и проверяется на допустимые символы (защита от подмены видимого расширения и инъекций).\nФото и аудио/видео (JPEG/PNG/WebP/HEIC/TIFF/GIF/BMP, MP3/WAV/FLAC/M4A/AAC/OGG/MP4/MOV/MKV/WebM/AVI) — метаданные (GPS, автор, устройство и т.п.) стираются полностью.\nДокументы (PDF/DOCX/XLSX/PPTX) — удаляются только свойства-метаданные (автор, компания), содержимое самого документа не проверяется и не меняется.\nОстальные форматы (включая архивы) — передаются без обработки. Платформа не сканирует содержимое файлов ни у одной категории, см. отметку на каждом файле.'
+                )}
+              </div>
             )}
 
             <StepHeader n={1} title={t('createTorrentStep1') || 'Файлы'} done={files.length > 0} />
@@ -1181,8 +1257,19 @@ const CreateTorrentPage: React.FC = () => {
               type="number"
               min={1}
               max={3650}
-              value={days}
-              onChange={(e) => setDays(Math.max(1, parseInt(e.target.value, 10) || 1))}
+              value={daysInput}
+              onChange={(e) => {
+                const raw = e.target.value;
+                setDaysInput(raw);
+                const parsed = parseInt(raw, 10);
+                if (!isNaN(parsed)) setDays(Math.max(1, Math.min(3650, parsed)));
+              }}
+              onBlur={() => {
+                const parsed = parseInt(daysInput, 10);
+                const clamped = isNaN(parsed) ? 1 : Math.max(1, Math.min(3650, parsed));
+                setDays(clamped);
+                setDaysInput(String(clamped));
+              }}
               style={inputStyle}
             />
 
@@ -1422,10 +1509,12 @@ const CreateTorrentPage: React.FC = () => {
               <span style={{ fontSize: '10px', color: '#D97706' }}>{showDownloadRiskInfo ? '▲' : '▼'}</span>
             </div>
             {showDownloadRiskInfo && (
-              <p style={{ fontSize: '11px', color: colors.textSecondary, opacity: 0.85, marginBottom: '16px' }}>
-                {t('createTorrentDownloadSanitizationScope') ||
-                  'У каждого файла при публикации было по-разному: у фото/аудио/видео метаданные (GPS, автор, устройство) стирались полностью; у документов (PDF/DOCX/XLSX/PPTX) — удалялись только свойства-метаданные, содержимое самого документа не проверялось; у остальных форматов (включая архивы) — обработки не было вообще. Статус конкретного файла — в отметке рядом с его именем ниже.'}
-              </p>
+              <div style={{ fontSize: '11px', color: colors.textSecondary, opacity: 0.85, marginBottom: '16px' }}>
+                {renderBulletList(
+                  t('createTorrentDownloadSanitizationScope') ||
+                    'Имя файла — у всех файлов было очищено от скрытых/направление-меняющих символов при публикации.\nФото и аудио/видео — метаданные (GPS, автор, устройство) стирались полностью.\nДокументы (PDF/DOCX/XLSX/PPTX) — удалялись только свойства-метаданные, содержимое самого документа не проверялось.\nОстальные форматы (включая архивы) — обработки не было вообще. Статус конкретного файла — в отметке рядом с его именем ниже.'
+                )}
+              </div>
             )}
             {showDownloadRiskInfo && (
               <p style={{ fontSize: '11px', color: colors.textSecondary, opacity: 0.85, marginBottom: '16px' }}>
