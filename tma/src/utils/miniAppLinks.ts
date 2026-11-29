@@ -141,6 +141,24 @@ export class MiniAppLinkGenerator {
     return this.generateTelegramDeeplink('/create-torrent', { bagId, tab: 'download' });
   }
 
+  // Зеркало DeeplinkUtils.generateTorrentDownloadLinkForDomain на бэкенде —
+  // та же точка-дробёжка (startapp не пропускает "."), DeeplinkHandler.tsx
+  // уже умеет склеивать zone+subdomain обратно в домен для роута
+  // /create-torrent (читает это же поле как "bagId" — вкладка "Загрузить"
+  // одинаково резолвит и реальный bagID, и доменное имя).
+  static generateTorrentDownloadLinkForDomain(domain: string): string {
+    const stripped = this.stripTonTld(domain);
+    const parts = stripped.split('.');
+    const params: Record<string, string> = { tab: 'download' };
+    if (parts.length >= 2) {
+      params.zone = parts[parts.length - 1] || '';
+      params.subdomain = parts.slice(0, -1).join('');
+    } else {
+      params.zone = stripped;
+    }
+    return this.generateTelegramDeeplink('/create-torrent', params);
+  }
+
   static generateAddSubdomainLink(zoneName: string, subdomainName?: string): string {
     const params: Record<string, string> = { zone: this.stripTonTld(zoneName) };
     if (subdomainName) {

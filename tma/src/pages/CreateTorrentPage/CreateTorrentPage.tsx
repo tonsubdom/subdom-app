@@ -44,6 +44,7 @@ import { shareUrl } from '@/utils/urlParams';
 import { MiniAppLinkGenerator } from '@/utils/miniAppLinks';
 import TonLogo from '@/components/Header/ton.svg';
 import searchDog from '@/pages/ManageDomainPage/img/searchDog.gif';
+import { encodeDomainForChain, decodeDomainForDisplay } from '@/utils/domainPunycode';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '';
 
@@ -802,10 +803,13 @@ const CreateTorrentPage: React.FC = () => {
   };
 
   // ====== ПРИВЯЗКА bagID В DNS ======
-  // Возвращает true/false — явный результат звонка, а не состояние бы
-  // прочитали из bindResult сразу после await в том же асинхронном вызове
-  // (устаревшее значение из замыкания, setState не применяется синхронно).
-  const handleBind = async (bagIdOverride?: string): Promise<boolean> => {
+  // Возвращает нормализованную строку привязки при успехе (домен — в
+  // lowercase; raw-адрес NFT — как есть, он регистрозависим из-за
+  // чек-суммы) или false при ошибке. Явное возвращаемое значение, а не
+  // domainInput/bindResult из стейта сразу после await в том же
+  // асинхронном вызове — React не применяет setState синхронно, вызывающий
+  // код увидел бы устаревшее значение из замыкания.
+  const handleBind = async (bagIdOverride?: string): Promise<string | false> => {
     const id = bagIdOverride || bagId;
     if (!id || !domainInput.trim() || !userAddress) return false;
     setBinding(true);
@@ -814,22 +818,46 @@ const CreateTorrentPage: React.FC = () => {
     try {
       const raw = domainInput.trim();
       let nftAddress: string;
+      let boundTo = raw;
       try {
         // Ввод уже сам по себе адрес NFT-контракта — резолв домена не нужен.
+        // Регистр не трогаем (friendly-формат чек-суммо-зависим).
         Address.parse(raw);
         nftAddress = raw;
       } catch {
         const domain = raw.toLowerCase();
+        // Юзер может печатать юникодом (кириллица, китайский и т.д.) —
+        // ончейн резолвер знает только punycode-форму лейблов, кодируем
+        // перед поиском (тот же приём, что в AvatarSecretPage.resolveDomain —
+        // раньше здесь этого шага не было вообще, резолв такого домена
+        // просто не находил ничего).
+        const encoded = encodeDomainForChain(domain);
         // Пробуем как есть первым (t.me/.gram и т.п. не нуждаются в ".ton"),
         // и только потом — с ".ton" на конце, см. тот же фикс в AvatarSecretPage.
-        let resolved = await resolveDomainNftAddress(domain, isTestnet);
-        if (!resolved && !domain.endsWith('.ton')) {
-          resolved = await resolveDomainNftAddress(`${domain}.ton`, isTestnet);
+        let resolved = await resolveDomainNftAddress(encoded, isTestnet);
+        let resolvedDomain = encoded;
+        if (!resolved && !encoded.endsWith('.ton')) {
+          resolvedDomain = `${encoded}.ton`;
+          resolved = await resolveDomainNftAddress(resolvedDomain, isTestnet);
         }
         if (!resolved) {
           throw new Error(t('createTorrentDomainNotFound') || 'Домен не найден');
         }
         nftAddress = resolved.nftAddress;
+        // Для отображения (боту/модалке/инпуту) возвращаем юникод обратно —
+        // показывать "xn--..." юзеру незачем, ончейн-форма нужна была только
+        // для самого резолва выше.
+        const displayDomain = decodeDomainForDisplay(resolvedDomain);
+        // Поле "Привязать к домену" не лоуэркейсится/не кодируется на
+        // onChange (оно принимает и raw-адрес NFT, регистрозависимый из-за
+        // чек-суммы) — нормализуем только тут, уже зная, что это именно
+        // домен. Инпут обновляем для визуальной консистентности, но дальше
+        // по коду используем boundTo, а не domainInput — иначе вызывающая
+        // сторона читала бы устаревшее значение из замыкания (см. выше).
+        boundTo = displayDomain;
+        if (raw !== displayDomain) {
+          setDomainInput(displayDomain);
+        }
       }
       const result = await dispatch(
         setStorageRecord({
@@ -842,7 +870,7 @@ const CreateTorrentPage: React.FC = () => {
       setBindResult('success');
       setBindMessage(null);
       void result;
-      return true;
+      return boundTo;
     } catch (e: any) {
       setBindResult('error');
       setBindMessage(e?.message || 'Ошибка привязки bagID');
@@ -910,10 +938,11 @@ const CreateTorrentPage: React.FC = () => {
     }
 
     // Привязка к домену — только теперь, когда провайдеры реально оплачены
-    // и сделка подтверждена на чейне (см. комментарий в handleCreate). Явный
-    // булев результат звонка, а не bindResult из стейта — тот не успел бы
-    // обновиться синхронно к следующей строке этого же async-вызова.
-    const bound = bindImmediately && domainInput.trim() && bagId
+    // и сделка подтверждена на чейне (см. комментарий в handleCreate).
+    // Явный результат звонка (нормализованная строка или false), а не
+    // domainInput/bindResult из стейта — те не успели бы обновиться
+    // синхронно к следующей строке этого же async-вызова.
+    const boundTo = bindImmediately && domainInput.trim() && bagId
       ? await handleBind(bagId)
       : false;
 
@@ -924,7 +953,7 @@ const CreateTorrentPage: React.FC = () => {
     // одном лишь bagID без оплаты провайдерам) шаг обучалки засчитывался
     // преждевременно, до того как файлы реально начинали где-то храниться.
     if (tutorial.active && !tutorial.isStepDone('torrent_created') && bagId) {
-      tutorial.recordStep('torrent_created', domainInput.trim() || bagId);
+      tutorial.recordStep('torrent_created', boundTo || bagId);
     }
 
     apiService.setNetwork(isTestnet);
@@ -936,7 +965,7 @@ const CreateTorrentPage: React.FC = () => {
       storageDays: days,
       totalCostTon: formatTon(totalCostNanoTon),
       ownerAddress: userAddress!,
-      boundTo: bound ? domainInput.trim() : undefined,
+      boundTo: boundTo || undefined,
     });
   };
 
