@@ -43,6 +43,7 @@ import { apiService } from '@/services/api';
 import { shareUrl } from '@/utils/urlParams';
 import { MiniAppLinkGenerator } from '@/utils/miniAppLinks';
 import TonLogo from '@/components/Header/ton.svg';
+import searchDog from '@/pages/ManageDomainPage/img/searchDog.gif';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '';
 
@@ -78,6 +79,12 @@ interface BagFileInfo {
   index: number;
   name: string;
   size: number;
+  // Реальный результат санитизации на бэкенде (POST /api/storage/finalize),
+  // не догадка по расширению — см. GET /api/storage/details. null = bag не
+  // создавался через наш finalize (чужой/скачанный) или залит до появления
+  // этой фичи (2026-11-28) — в обоих случаях нечего честно показать как
+  // "очищено".
+  sanitization?: { category: 'media' | 'document' | 'none'; sanitized: boolean } | null;
 }
 
 interface BagDetails {
@@ -461,6 +468,23 @@ const CreateTorrentPage: React.FC = () => {
     whiteSpace: 'nowrap',
   });
 
+  // Триггер раскрывающейся подсказки (санитизация/риски) — по отзыву юзера
+  // серая строка с кружком "i" не читалась как кликабельная. Жёлтая рамка +
+  // заливка + шеврон делают её похожей на предупреждение, которое стоит
+  // развернуть, а не на декоративный текст.
+  const infoTriggerStyle = (open: boolean): React.CSSProperties => ({
+    display: 'flex',
+    alignItems: 'center',
+    gap: '6px',
+    padding: '6px 10px',
+    borderRadius: '8px',
+    border: '1px solid #D97706',
+    background: 'rgba(217,119,6,0.12)',
+    marginBottom: open ? '6px' : '16px',
+    cursor: 'pointer',
+    userSelect: 'none',
+  });
+
   const inputStyle: React.CSSProperties = {
     width: '100%',
     padding: '10px 12px',
@@ -696,8 +720,8 @@ const CreateTorrentPage: React.FC = () => {
     } catch (e: any) {
       track('torrent_creation_failed', { reason: String(e?.message || 'unknown').slice(0, 120) });
       setCreateError(
-        (e?.message || 'Ошибка заливки') +
-          ' — уже переданные данные сохранены, можно нажать «Создать» ещё раз, заливка продолжится с места обрыва.'
+        (e?.message || 'Ошибка загрузки') +
+          ' — уже переданные данные сохранены, можно нажать «Создать» ещё раз, загрузка провайдерам продолжится с места обрыва.'
       );
     } finally {
       setCreating(false);
@@ -927,39 +951,18 @@ const CreateTorrentPage: React.FC = () => {
             </p>
             <div
               onClick={() => setShowSanitizationInfo((v) => !v)}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px',
-                marginBottom: showSanitizationInfo ? '6px' : '16px',
-                cursor: 'pointer',
-                userSelect: 'none',
-              }}
+              style={infoTriggerStyle(showSanitizationInfo)}
             >
-              <span
-                style={{
-                  width: '16px',
-                  height: '16px',
-                  borderRadius: '50%',
-                  border: `1px solid ${colors.textSecondary}`,
-                  color: colors.textSecondary,
-                  fontSize: '10px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  flexShrink: 0,
-                }}
-              >
-                i
-              </span>
-              <span style={{ fontSize: '11px', color: colors.textSecondary }}>
+              <span style={{ fontSize: '13px', flexShrink: 0 }}>ℹ️</span>
+              <span style={{ fontSize: '11px', color: '#D97706', fontWeight: 600, flex: 1 }}>
                 {t('createTorrentSanitizationShortLabel') || 'Метаданные, санитизация и валидация ваших данных'}
               </span>
+              <span style={{ fontSize: '10px', color: '#D97706' }}>{showSanitizationInfo ? '▲' : '▼'}</span>
             </div>
             {showSanitizationInfo && (
               <p style={{ fontSize: '11px', color: colors.textSecondary, opacity: 0.85, marginBottom: '16px' }}>
                 {t('createTorrentSanitizationScope') ||
-                  'Перед публикацией очищаем метаданные у изображений (JPEG/PNG/WebP/HEIC/TIFF/GIF/BMP) и аудио/видео (MP3/WAV/FLAC/M4A/AAC/OGG/MP4/MOV/MKV/WebM/AVI). Остальные форматы передаются без обработки — см. отметку на каждом файле.'}
+                  'Перед публикацией очищаем метаданные контента по 2 категориям: 1) Фото и аудио/видео (JPEG/PNG/WebP/HEIC/TIFF/GIF/BMP, MP3/WAV/FLAC/M4A/AAC/OGG/MP4/MOV/MKV/WebM/AVI) — метаданные (GPS, автор, устройство и т.п.) стираются полностью. 2) Документы (PDF/DOCX/XLSX/PPTX) — удаляются только свойства-метаданные (автор, компания), содержимое самого документа не проверяется и не меняется. Остальные форматы (включая архивы) передаются без обработки — платформа не сканирует содержимое файлов ни у одной категории, см. отметку на каждом файле.'}
               </p>
             )}
 
@@ -1245,17 +1248,27 @@ const CreateTorrentPage: React.FC = () => {
             )}
 
             <button onClick={handleCreate} disabled={files.length === 0 || creating || oversizeProvider} style={primaryButtonStyle(files.length === 0 || creating || oversizeProvider)}>
-              {finalizing
-                ? `⏳ ${t('createTorrentProcessing') || 'Обрабатываем файлы (проверка, очистка метаданных)...'}`
-                : creating
-                ? `${t('createTorrentUploading') || 'Заливка'}... ${formatBytes(uploadedBytes)} / ${formatBytes(totalBytes)}`
-                : (t('createTorrentButton') || 'Создать bagID')}
+              {finalizing ? (
+                `⏳ ${t('createTorrentProcessing') || 'Обрабатываем файлы (проверка, очистка метаданных)...'}`
+              ) : creating ? (
+                <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '2px', lineHeight: 1.3 }}>
+                  <span>{t('createTorrentUploading') || 'Загрузка провайдерам'}...</span>
+                  <span style={{ fontSize: '12px', fontWeight: 500, opacity: 0.85 }}>
+                    {formatBytes(uploadedBytes)} / {formatBytes(totalBytes)}
+                  </span>
+                </span>
+              ) : (
+                t('createTorrentButton') || 'Создать bagID'
+              )}
             </button>
 
             {finalizing && (
-              <p style={{ fontSize: '11px', color: colors.textSecondary, marginTop: '6px', textAlign: 'center' }}>
-                {t('createTorrentProcessingHint') || 'Это может занять до пары минут на больших файлах — не закрывайте страницу.'}
-              </p>
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', marginTop: '4px' }}>
+                <img src={searchDog} alt="" style={{ width: '60px', height: '60px' }} />
+                <p style={{ fontSize: '11px', color: colors.textSecondary, marginTop: '2px', textAlign: 'center' }}>
+                  {t('createTorrentProcessingHint') || 'Это может занять до пары минут на больших файлах — не закрывайте страницу.'}
+                </p>
+              </div>
             )}
 
             {creating && !finalizing && totalBytes > 0 && (
@@ -1400,39 +1413,24 @@ const CreateTorrentPage: React.FC = () => {
             </p>
             <div
               onClick={() => setShowDownloadRiskInfo((v) => !v)}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px',
-                marginBottom: showDownloadRiskInfo ? '6px' : '16px',
-                cursor: 'pointer',
-                userSelect: 'none',
-              }}
+              style={infoTriggerStyle(showDownloadRiskInfo)}
             >
-              <span
-                style={{
-                  width: '16px',
-                  height: '16px',
-                  borderRadius: '50%',
-                  border: `1px solid ${colors.textSecondary}`,
-                  color: colors.textSecondary,
-                  fontSize: '10px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  flexShrink: 0,
-                }}
-              >
-                i
-              </span>
-              <span style={{ fontSize: '11px', color: colors.textSecondary }}>
+              <span style={{ fontSize: '13px', flexShrink: 0 }}>ℹ️</span>
+              <span style={{ fontSize: '11px', color: '#D97706', fontWeight: 600, flex: 1 }}>
                 {t('createTorrentDownloadRiskShortLabel') || 'Безопасность и ответственность при скачивании'}
               </span>
+              <span style={{ fontSize: '10px', color: '#D97706' }}>{showDownloadRiskInfo ? '▲' : '▼'}</span>
             </div>
             {showDownloadRiskInfo && (
               <p style={{ fontSize: '11px', color: colors.textSecondary, opacity: 0.85, marginBottom: '16px' }}>
+                {t('createTorrentDownloadSanitizationScope') ||
+                  'У каждого файла при публикации было по-разному: у фото/аудио/видео метаданные (GPS, автор, устройство) стирались полностью; у документов (PDF/DOCX/XLSX/PPTX) — удалялись только свойства-метаданные, содержимое самого документа не проверялось; у остальных форматов (включая архивы) — обработки не было вообще. Статус конкретного файла — в отметке рядом с его именем ниже.'}
+              </p>
+            )}
+            {showDownloadRiskInfo && (
+              <p style={{ fontSize: '11px', color: colors.textSecondary, opacity: 0.85, marginBottom: '16px' }}>
                 {t('createTorrentDownloadRiskDisclaimer') ||
-                  'subdom не модерирует и не сканирует содержимое файлов на вирусы/уязвимости — скачиваете на свой страх и риск.'}
+                  'В любом случае subdom не модерирует и не сканирует содержимое файлов на вирусы/уязвимости ни у одной категории — скачиваете на свой страх и риск.'}
               </p>
             )}
 
@@ -1560,26 +1558,36 @@ const CreateTorrentPage: React.FC = () => {
                             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
                               {f.name}
                             </span>
-                            <span
-                              title={
-                                isSanitizedFileName(f.name)
-                                  ? (t('createTorrentSanitizedBadgeHintDownload') || 'Метаданные были очищены при публикации')
-                                  : (t('createTorrentUnsanitizedBadgeHintDownload') || 'Формат не обрабатывается платформой — скачиваете на свой страх и риск')
+                            {(() => {
+                              // Реальный статус с бэкенда (см. BagFileInfo.sanitization), не
+                              // догадка по расширению — отсутствие записи (null) трактуем как
+                              // "не очищено" (fail-safe), а не как отдельный третий статус.
+                              const info = f.sanitization;
+                              if (info?.sanitized) {
+                                return (
+                                  <span
+                                    title={t('createTorrentSanitizedBadgeHintDownload') || 'Метаданные были очищены при публикации'}
+                                    style={{
+                                      fontSize: '10px', fontWeight: 700, padding: '2px 6px', borderRadius: '6px',
+                                      whiteSpace: 'nowrap', color: '#16A34A', background: 'rgba(22,163,74,0.12)',
+                                    }}
+                                  >
+                                    ✓ {t('createTorrentSanitizedBadgeDownload') || 'метаданные очищены'}
+                                  </span>
+                                );
                               }
-                              style={{
-                                fontSize: '10px',
-                                fontWeight: 700,
-                                padding: '2px 6px',
-                                borderRadius: '6px',
-                                whiteSpace: 'nowrap',
-                                color: isSanitizedFileName(f.name) ? '#16A34A' : '#DC2626',
-                                background: isSanitizedFileName(f.name) ? 'rgba(22,163,74,0.12)' : 'rgba(220,38,38,0.12)',
-                              }}
-                            >
-                              {isSanitizedFileName(f.name)
-                                ? `✓ ${t('createTorrentSanitizedBadge') || 'очистим метаданные'}`
-                                : `⚠ ${t('createTorrentRiskBadgeDownload') || 'на свой риск'}`}
-                            </span>
+                              return (
+                                <span
+                                  title={t('createTorrentUnsanitizedBadgeHintDownload') || 'Формат не обрабатывается платформой — скачиваете на свой страх и риск'}
+                                  style={{
+                                    fontSize: '10px', fontWeight: 700, padding: '2px 6px', borderRadius: '6px',
+                                    whiteSpace: 'nowrap', color: '#DC2626', background: 'rgba(220,38,38,0.12)',
+                                  }}
+                                >
+                                  ⚠ {t('createTorrentRiskBadgeDownload') || 'на свой риск'}
+                                </span>
+                              );
+                            })()}
                             <span style={{ color: colors.textSecondary, whiteSpace: 'nowrap' }}>{formatBytes(f.size)}</span>
                             {downloadDetails.completed && (
                               <a

@@ -29,12 +29,12 @@ const sourceHtml = readFileSync(path.join(distDir, 'index.html'), 'utf-8');
 const PUBLIC_ROUTES = {
   market: {
     title: 'Рынок NFT-субдоменов .ton — купить и продать | Subdom',
-    description: 'Маркетплейс независимых NFT-субдоменов и прокси-доменов .ton в сети TON. Аукционы, офферы, продажа — 90% дохода владельцу зоны.',
+    description: 'Маркетплейс независимых NFT-субдоменов и прокси-доменов .ton в сети TON. Аукционы, офферы, продажа, а также оффер на право бенефициарства домена (90% дивидендов с аукционов).',
     h1: 'Рынок NFT-субдоменов .ton',
     titleEn: 'Subdom Market — Buy and Sell .ton NFT Subdomains',
-    descriptionEn: 'Marketplace for independent .ton NFT subdomains and proxy domains on TON. Auctions, offers, sales — 90% of revenue goes to the zone owner.',
+    descriptionEn: "Marketplace for independent .ton NFT subdomains and proxy domains on TON. Auctions, offers, sales, and offers for a domain's beneficiary rights (90% of auction dividends).",
     h1En: 'Subdom Market — .ton NFT Subdomains',
-    ogDescription: 'Аукционы, офферы и продажа NFT-субдоменов .ton. / Auctions, offers and sales of .ton NFT subdomains.',
+    ogDescription: 'Аукционы, офферы, продажа и право бенефициарства NFT-субдоменов .ton. / Auctions, offers, sales and beneficiary rights for .ton NFT subdomains.',
   },
   'avatar-secret': {
     title: 'Блокчейн-Профиль — цифровая идентичность на TON | Subdom',
@@ -67,13 +67,13 @@ const PUBLIC_ROUTES = {
     ogDescription: 'Проверка доступности и аукцион для субдоменов .ton. / Availability check and auction for .ton subdomains.',
   },
   'create-torrent': {
-    title: 'Создать торрент в TON Storage — загрузка и BagID | Subdom',
-    description: 'Загрузите файлы в децентрализованное хранилище TON Storage, выберите провайдера и получите BagID торрента для субдомена .ton.',
-    h1: 'Создать торрент в TON Storage',
-    titleEn: 'Create a TON Storage Torrent — Upload and BagID | Subdom',
-    descriptionEn: 'Upload files to the decentralized TON Storage network, pick a provider, and get a torrent BagID for your .ton subdomain.',
-    h1En: 'Create a TON Storage Torrent',
-    ogDescription: 'Загрузка файлов в TON Storage и получение BagID. / Upload files to TON Storage and get a BagID.',
+    title: 'Файлы (торренты) в TON Storage — загрузка, скачивание, BagID | Subdom',
+    description: 'Загрузите файлы в децентрализованное хранилище TON Storage или скачайте уже раздающийся файл по BagID/домену. Метаданные (GPS, автор) очищаются перед публикацией.',
+    h1: 'Файлы (торренты) в TON Storage',
+    titleEn: 'Files (Torrents) on TON Storage — Upload, Download, BagID | Subdom',
+    descriptionEn: 'Upload files to the decentralized TON Storage network or download an already-seeded file by BagID/domain. Metadata (GPS, author) is cleaned before publishing.',
+    h1En: 'Files (Torrents) on TON Storage',
+    ogDescription: 'Загрузка и скачивание файлов через TON Storage, очистка метаданных. / Upload and download files via TON Storage, with metadata cleanup.',
   },
 };
 

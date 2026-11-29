@@ -21,7 +21,7 @@ interface FaqEntry {
   links?: FaqLink[];
 }
 
-// Вопросы/ответы переведены на все 10 языков (t('faqQ1'..'faqQ12'/'faqA1'..'faqA12'),
+// Вопросы/ответы переведены на все 10 языков (t('faqQ1'..'faqQ16'/'faqA1'..'faqA16'),
 // см. contexts/translations/*.ts) — сама структура (какие вопросы, какие
 // ссылки) одна на все языки, различается только текст. Часть лейблов ссылок
 // намеренно НЕ через t() — это бренд-имена/URL (subdom.org, TonSite Builder
@@ -102,6 +102,21 @@ function buildFaqEntries(t: (key: string) => string): FaqEntry[] {
       question: t('faqQ13'),
       answer: t('faqA13'),
       links: [{ label: '@subdom_blog', href: 'https://t.me/subdom_blog' }],
+    },
+    {
+      question: t('faqQ14'),
+      answer: t('faqA14'),
+      links: [{ label: t('manageDNSRecords'), href: '/manage', internal: true }],
+    },
+    {
+      question: t('faqQ15'),
+      answer: t('faqA15'),
+      links: [{ label: t('marketTitle'), href: '/market', internal: true }],
+    },
+    {
+      question: t('faqQ16'),
+      answer: t('faqA16'),
+      links: [{ label: t('faqLinkCreateTorrent'), href: '/create-torrent', internal: true }],
     },
   ];
 }

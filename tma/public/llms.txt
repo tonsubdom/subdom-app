@@ -1,0 +1,27 @@
+# Subdom
+
+> Subdom is a Telegram Mini App + bot for creating, managing and selling independent NFT subdomains (.ton) on TON. The domain belongs to the user, not the platform.
+
+Two zone modes: SBT (personal, soulbound, flat 0.5 TON mint) and Proxy (commercial, auction-based, 90% of auction revenue to the zone owner/beneficiary). Zones, subdomains, auctions, beneficiary rights and TON Storage deals are all real on-chain assets and transactions — Subdom is a client and indexer on top of TON, not a custodian.
+
+## Core features
+
+- [Add a Subdom Zone](https://subdom.org/create-collection): create an SBT or Proxy subdomain collection from an existing .ton domain.
+- [Create a Subdomain](https://subdom.org/add-subdomain): check availability, mint an SBT subdomain instantly, or bid in a 24h Proxy subdomain auction.
+- [Blockchain Profile](https://subdom.org/avatar-secret): on-chain digital identity for .ton domains, subdomains and Telegram @usernames — avatar, category and description stored directly in DNS TXT records.
+- [Manage DNS Records](https://subdom.org/manage): link a wallet, website or TON Storage bagID to any subdomain; read existing DNS records before editing. Includes the "Requests" tab (SBT Top-Chart) — a public, searchable ranking of all active SBT subdomains, where anyone can propose a DNS record link to the owner, or like a card via a confirmed 0.01 TON on-chain payment to the owner (not a free click).
+- [Files (torrents) on TON Storage](https://subdom.org/create-torrent): upload files to decentralized TON Storage providers and get a bagID, or download an already-seeded file by bagID or domain. Before publishing, the platform strips content metadata — fully for photos/audio/video (GPS, author, device, etc.), and metadata properties only for documents (PDF/DOCX/XLSX/PPTX, document content itself is not checked). Archives and other formats are passed through unprocessed. File content is never scanned or moderated for any category.
+- [Market](https://subdom.org/market): sell a subdomain or a Proxy domain (NFT wrapper), make or accept an offer, or sell/buy a domain's beneficiary rights — the right to receive 90% of that domain's subdomain auction revenue — separately from the domain (NFT wrapper) itself, via a minimal on-chain escrow contract. Beneficiary rights survive a later sale of the domain/wrapper.
+- [TonSite Catalog](tonsite://tonsitecatalog.ton): directory of .ton websites by category.
+- [FAQ](https://subdom.org/faq): questions and answers about creating, managing and selling .ton NFT subdomains.
+
+## Developers
+
+- [SDK on npm](https://www.npmjs.com/package/@subdom/sdk): `@subdom/sdk` — TypeScript client for Subdom's on-chain operations.
+- [API docs](https://api.subdom.org/docs): Swagger UI for the payload/metadata backend (basic-auth protected; public endpoints are the image/metadata generators used by minted NFTs).
+- [MCP manifest](https://subdom.org/mcp/manifest): machine-readable tool list for AI agents (mint, claim, start auction, generate metadata).
+
+## Notes
+
+- Mainnet and testnet run on separate databases; this file describes mainnet behavior.
+- Subdom does not custody funds or domains — all transfers, mints, auctions and escrow deals are on-chain TON transactions signed by the user's own wallet.

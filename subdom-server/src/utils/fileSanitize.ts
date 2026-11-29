@@ -87,7 +87,11 @@ async function stripImageMetadata(filePath: string): Promise<void> {
 }
 
 async function stripAvMetadata(filePath: string): Promise<void> {
-  const tmpPath = `${filePath}.stripped.tmp`;
+  // ffmpeg выбирает muxer по расширению выходного файла — ".mp3.stripped.tmp"
+  // не распознаётся ни по одному контейнеру и падает на "Unable to choose an
+  // output format". Расширение должно остаться последним в имени.
+  const ext = path.extname(filePath);
+  const tmpPath = `${filePath.slice(0, -ext.length)}.stripped.tmp${ext}`;
   try {
     await runExec('ffmpeg', [
       '-y',
@@ -165,4 +169,20 @@ export async function stripFileMetadata(filePath: string): Promise<void> {
   if (OOXML_EXTENSIONS.has(ext)) return stripOoxmlMetadata(filePath);
 
   // Расширение вне охвата (архивы и т.д.) — не трогаем файл, это не ошибка.
+}
+
+export type SanitizationCategory = 'media' | 'document' | 'none';
+
+// 'media' — фото/аудио/видео, метаданные стираются полностью (exiftool/
+// ffmpeg). 'document' — PDF/OOXML, стираются только свойства-метаданные
+// (автор/компания/GPS и т.п.), содержимое документа не проверяется и не
+// трогается. 'none' — формат вне охвата, файл публикуется как есть.
+// Используется и для записи реального результата санитизации в БД (см.
+// POST /api/storage/finalize, storage_deals.sanitizedFiles), и фронтом
+// (CreateTorrentPage.tsx, дублирует этот же список — см. комментарий там).
+export function classifySanitization(fileNameOrPath: string): SanitizationCategory {
+  const ext = path.extname(fileNameOrPath).toLowerCase();
+  if (IMAGE_EXTENSIONS.has(ext) || AV_EXTENSIONS.has(ext)) return 'media';
+  if (PDF_EXTENSIONS.has(ext) || OOXML_EXTENSIONS.has(ext)) return 'document';
+  return 'none';
 }

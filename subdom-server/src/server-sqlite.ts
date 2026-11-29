@@ -21,7 +21,7 @@ import { verifyTelegramInitData } from './utils/telegramInitData';
 import { generatePayload, verifyAdminProof, CheckProofRequest } from './utils/tonProof';
 import { createAdminToken, requireAdminAuth } from './utils/adminAuth';
 import { createBag, getBagDetails, addBag } from './utils/storageDaemon';
-import { sanitizeFileName, stripFileMetadata } from './utils/fileSanitize';
+import { sanitizeFileName, stripFileMetadata, classifySanitization } from './utils/fileSanitize';
 import { startStorageDealsChecker } from './services/storageDealsChecker';
 import platformCacheRouter from './services/platformCache/routes';
 import { startPlatformCacheCrawler } from './services/platformCache/crawler';
@@ -818,6 +818,13 @@ const migratePlatformCacheColumns = (db: SqliteDatabase) => {
   addColumnIfMissing('platform_wrappers_cache', 'dividendOwnerAddress', 'dividendOwnerAddress TEXT');
 
   addColumnIfMissing('tutorial_progress', 'stepDetails', "stepDetails TEXT NOT NULL DEFAULT '{}'");
+
+  // JSON { [fileName]: { category: 'media'|'document'|'none', sanitized: boolean } }
+  // — реальный результат очистки метаданных на момент finalize (см.
+  // POST /api/storage/finalize), не догадка по расширению. NULL для строк,
+  // созданных до этой фичи (2026-11-28) — такие файлы НЕ считаются очищенными,
+  // см. GET /api/storage/details.
+  addColumnIfMissing('storage_deals', 'sanitizedFiles', 'sanitizedFiles TEXT');
 };
 
 // Юзеры, прошедшие обучалку ДО того, как появился stepDetails, никогда не
@@ -1063,6 +1070,30 @@ app.get('/api/storage/details', async (req, res) => {
       }
     }
 
+    // Реальный статус санитизации, записанный в finalize (см. выше) — не
+    // догадка по расширению на фронте. NULL/нет строки = bag либо чужой
+    // (скачан через POST /api/storage/download, не создавался нами), либо
+    // залит до появления этой фичи (2026-11-28) — в обоих случаях нечего
+    // честно показать как "очищено", фронт должен трактовать как
+    // неизвестно/не проверено, а не как "очищено по умолчанию".
+    if (Array.isArray(details.files)) {
+      const dealRow = req.db
+        .prepare(`SELECT sanitizedFiles FROM storage_deals WHERE bagId = ?`)
+        .get(bagId) as { sanitizedFiles?: string } | undefined;
+      let sanitizedMap: Record<string, { category: string; sanitized: boolean }> = {};
+      if (dealRow?.sanitizedFiles) {
+        try {
+          sanitizedMap = JSON.parse(dealRow.sanitizedFiles);
+        } catch {
+          sanitizedMap = {};
+        }
+      }
+      (details as any).files = details.files.map((f) => ({
+        ...f,
+        sanitization: sanitizedMap[f.name] || null,
+      }));
+    }
+
     res.json(details);
   } catch (error: any) {
     console.error('❌ Ошибка получения деталей bag:', error);
@@ -1196,8 +1227,11 @@ app.post('/api/storage/finalize', async (req, res) => {
     // что чистим, не удалась, вся заливка отклоняется, а не публикуется
     // с непроверенными метаданными (ловится общим catch ниже, который уже
     // удаляет dir).
+    const sanitizedFiles: Record<string, { category: string; sanitized: boolean }> = {};
     for (const finalPath of finalPaths) {
       await stripFileMetadata(finalPath);
+      const category = classifySanitization(finalPath);
+      sanitizedFiles[path.basename(finalPath)] = { category, sanitized: category !== 'none' };
     }
 
     // ВАЖНО: файлы НЕ удаляются сразу после finalize — tonutils-storage
@@ -1210,8 +1244,8 @@ app.post('/api/storage/finalize', async (req, res) => {
     // нерелизнутой навсегда (квоты на такие висящие заливки — TODO).
     const bagId = await createBag(dir, description);
     req.db.prepare(
-      `INSERT OR REPLACE INTO storage_deals (bagId, uploadDir) VALUES (?, ?)`
-    ).run(bagId, dir);
+      `INSERT OR REPLACE INTO storage_deals (bagId, uploadDir, sanitizedFiles) VALUES (?, ?, ?)`
+    ).run(bagId, dir, JSON.stringify(sanitizedFiles));
     res.json({ bagId });
   } catch (error: any) {
     console.error('❌ Ошибка создания bag через tonutils-storage:', error);
