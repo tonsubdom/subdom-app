@@ -564,7 +564,14 @@ const CreateTorrentPage: React.FC = () => {
     borderRadius: '10px',
     border: 'none',
     background: disabled ? colors.border : colors.accent,
-    color: isDark ? '#000' : '#fff',
+    // isDark ? '#000' : '#fff' ниже тюнинговано под контраст с ЯРКИМ
+    // accent-цветом (жёлтый в тёмной теме, синий в светлой) — на серой
+    // disabled-плашке (colors.border, нейтральный серый в обеих темах) это
+    // давало плохой контраст в обоих направлениях (чёрный на тёмно-сером в
+    // тёмной теме, белый на светло-сером в светлой — юзер поймал именно
+    // тёмную тему). В disabled-состоянии используем обычный текстовый цвет
+    // темы — он всегда контрастен относительно border того же цвета схемы.
+    color: disabled ? colors.text : (isDark ? '#000' : '#fff'),
     fontWeight: 700,
     fontSize: '14px',
     cursor: disabled ? 'default' : 'pointer',
@@ -1513,11 +1520,15 @@ const CreateTorrentPage: React.FC = () => {
                         <div style={{ fontSize: '12px', fontWeight: 700, color: colors.text, marginBottom: '6px' }}>
                           {p.location?.country || '?'}{p.location?.city ? `, ${p.location.city}` : ''}
                         </div>
-                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '6px' }}>
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: '4px' }}>
                           {stat(t('createTorrentSortRating') || 'Рейтинг', `${p.rating.toFixed(1)}★`)}
                           {stat(t('createTorrentSortPrice') || 'Цена', <CoinAmount amount={formatTon(p.price)} />)}
                           {stat(t('createTorrentSortUptime') || 'Uptime', `${p.uptime.toFixed(0)}%`)}
                           {stat(t('createTorrentSortSpace') || 'Свободно', formatSpace(freeSpaceGb(p)))}
+                          {stat(
+                            t('createTorrentMaxSpanLabel') || 'time_limit',
+                            `${Math.floor(p.max_span / SECONDS_PER_DAY)} ${t('createTorrentDays') || 'дн.'}`
+                          )}
                         </div>
                       </div>
                     </label>
