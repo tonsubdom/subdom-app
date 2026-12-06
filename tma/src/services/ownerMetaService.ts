@@ -13,6 +13,7 @@
 // см. комментарии в исходном файле про TL-B схему dns_text#1eda.
 
 import { Address, Builder, Cell, Dictionary, beginCell } from '@ton/core';
+import { fetchWithRetry } from '@/pages/AddSubdomainPage/flipTimer/fetchWithRetry';
 
 // Ключ toncenter больше не отправляется с фронта (2026-08-29: ключ из
 // клиентского бандла кто-то скопировал и дёргал toncenter напрямую — отсюда
@@ -202,9 +203,20 @@ function domainToBytes(domain: string): Buffer {
   return raw;
 }
 
+// dnsResolveChain ниже делает 1 такой вызов НА КАЖДЫЙ уровень домена
+// (root→zone→subdomain = 2+ последовательных запроса) без какого-либо
+// ретрая — холодный старт мини-аппы по диплинку из бота (вкладка
+// "Загрузить" в CreateTorrentPage) — ровно тот момент, когда ProfileWidget/
+// blockchain-items-context и т.п. параллельно гоняют свои собственные
+// первичные ончейн-сканы через тот же toncenter-proxy, burst легко выбивает
+// 429 именно на первом клике. Раньше любой !response.ok (в т.ч. 429) тихо
+// давал null — весь резолв домена падал с "Домен не найден", хотя домен
+// реально существует, просто одному из промежуточных хопов не хватило
+// квоты. fetchWithRetry — тот же уже проверенный в проекте приём, что для
+// getAuctionInfo/CalculateProxyNFTAddress (см. flipTimer/fetchWithRetry.ts).
 async function runGetMethodV3(address: string, method: string, stack: Array<{ type: string; value: string }>, isTestnet: boolean) {
   const apiUrl = toncenterApiUrl(isTestnet, 'v3/runGetMethod');
-  const response = await fetch(apiUrl, {
+  const response = await fetchWithRetry(apiUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ address, method, stack }),
