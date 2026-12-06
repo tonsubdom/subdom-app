@@ -2029,6 +2029,8 @@ const LANG = {
     fieldContractAddress: '📍 Адрес контракта',
     fieldStorageDays: '📅 Срок хранения',
     fieldFileSize: '📦 Размер',
+    fieldFileCount: '🗂 Файлов',
+    fieldHasPassword: '🔒 Пароль',
     fieldBoundDomain: '🔗 Привязан к',
     fieldCollectionAddress: '📦 Адрес коллекции',
     fieldDomainAddress: '📍 Адрес домена',
@@ -2304,6 +2306,8 @@ const LANG = {
     fieldContractAddress: '📍 Contract Address',
     fieldStorageDays: '📅 Storage Duration',
     fieldFileSize: '📦 Size',
+    fieldFileCount: '🗂 Files',
+    fieldHasPassword: '🔒 Password',
     fieldBoundDomain: '🔗 Bound to',
     fieldCollectionAddress: '📦 Collection Address',
     fieldDomainAddress: '📍 Domain Address',
@@ -4427,7 +4431,12 @@ ${$.fieldTime}: ${new Date().toLocaleString('ru-RU')}
     totalCostTon: string,
     ownerAddress: string,
     boundTo: string | undefined,
-    isTestnet: boolean = true
+    isTestnet: boolean = true,
+    fileCount: number = 1,
+    // Заготовка под будущую фичу монетизации (артист заливает альбом под
+    // паролем, продаёт доступ в своих пабликах) — реального шифрования пока
+    // нет, параметр всегда false на всех текущих вызовах (см. CreateTorrentPage.tsx).
+    hasPassword: boolean = false
   ): Promise<boolean> {
     try {
       const network = this.formatNetwork(isTestnet);
@@ -4436,6 +4445,7 @@ ${$.fieldTime}: ${new Date().toLocaleString('ru-RU')}
       return await this.sendGroupNotification(async (lang) => {
         const $ = LANG[lang as 'ru' | 'en'] || LANG.ru;
         const daysUnit = lang === 'en' ? 'days' : 'дней';
+        const passwordLabel = hasPassword ? (lang === 'en' ? 'Yes' : 'Да') : (lang === 'en' ? 'No' : 'Нет');
         return `
 ${$.storageDealCreated}
 
@@ -4444,7 +4454,9 @@ ${$.fieldBagId}: <code>${bagId}</code>
 ${$.fieldContractAddress}: ${await this.formatTonviewerLink(contractAddress, isTestnet)}
 ${$.fieldOwner}: ${await this.formatTonviewerLink(ownerAddress, isTestnet)}
 ${boundTo ? `${$.fieldBoundDomain}: ${boundTo}\n` : ''}${$.fieldProviders}: ${providerCount}
+${$.fieldFileCount}: ${fileCount}
 ${$.fieldFileSize}: ${sizeMb} MB
+${$.fieldHasPassword}: ${passwordLabel}
 ${$.fieldStorageDays}: ${storageDays} ${daysUnit}
 ${$.fieldPrice}: ${totalCostTon} GRAM
 
@@ -4469,7 +4481,9 @@ ${$.fieldTime}: ${new Date().toLocaleString('ru-RU')}
     totalCostTon: string,
     ownerAddress: string,
     boundTo: string | undefined,
-    isTestnet: boolean = true
+    isTestnet: boolean = true,
+    fileCount: number = 1,
+    hasPassword: boolean = false
   ): Promise<void> {
     if (!this.isBotAvailable()) return;
 
@@ -4477,6 +4491,7 @@ ${$.fieldTime}: ${new Date().toLocaleString('ru-RU')}
       const $ = LANG.ru;
       const network = this.formatNetwork(isTestnet);
       const sizeMb = (fileSizeBytes / (1024 * 1024)).toFixed(2);
+      const passwordLabel = hasPassword ? 'Да' : 'Нет';
 
       const message = `
 ${$.storageDealCreated}
@@ -4486,7 +4501,9 @@ ${$.fieldBagId}: <code>${bagId}</code>
 ${$.fieldContractAddress}: ${await this.formatTonviewerLink(contractAddress, isTestnet)}
 ${$.fieldOwner}: ${await this.formatTonviewerLink(ownerAddress, isTestnet)}
 ${boundTo ? `${$.fieldBoundDomain}: ${boundTo}\n` : ''}${$.fieldProviders}: ${providerCount}
+${$.fieldFileCount}: ${fileCount}
 ${$.fieldFileSize}: ${sizeMb} MB
+${$.fieldHasPassword}: ${passwordLabel}
 ${$.fieldStorageDays}: ${storageDays} дней
 ${$.fieldPrice}: ${totalCostTon} GRAM
 
@@ -4499,7 +4516,8 @@ ${$.fieldTime}: ${new Date().toLocaleString('ru-RU')}
       });
 
       await this.sendPublicStorageDealCreatedNotification(
-        bagId, contractAddress, providerCount, fileSizeBytes, storageDays, totalCostTon, ownerAddress, boundTo, isTestnet
+        bagId, contractAddress, providerCount, fileSizeBytes, storageDays, totalCostTon, ownerAddress, boundTo, isTestnet,
+        fileCount, hasPassword
       );
     } catch (error) {
       console.error('❌ Ошибка при отправке уведомления об оплате хранения торрента:', error);

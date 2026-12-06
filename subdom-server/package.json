@@ -25,6 +25,7 @@
     "@ton/core": "^0.63.1",
     "@ton/crypto": "^3.3.0",
     "adm-zip": "^0.6.1",
+    "archiver": "^7.0.1",
     "@types/better-sqlite3": "^7.6.13",
     "better-sqlite3": "^12.5.0",
     "buildx": "^0.1.1",
@@ -39,6 +40,7 @@
     "tweetnacl": "^1.0.3"
   },
   "devDependencies": {
+    "@types/archiver": "^7.0.0",
     "@types/cors": "^2.8.13",
     "@types/express": "^4.17.17",
     "@types/jsonwebtoken": "^9.0.10",
@@ -51,6 +53,10 @@
   },
   "engines": {
     "node": ">=18.0.0"
+  },
+  "overrides": {
+    "minimatch": "^11.0.8",
+    "glob": "^15.0.0"
   },
   "packageManager": "yarn@4.12.0+sha512.f45ab632439a67f8bc759bf32ead036a1f413287b9042726b7cc4818b7b49e14e9423ba49b18f9e06ea4941c1ad062385b1d8760a8d5091a1a31e5f6219afca8"
 }

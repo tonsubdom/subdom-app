@@ -8,6 +8,7 @@ import dotenv from 'dotenv';
 import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
+import archiver from 'archiver';
 import Joi from 'joi';
 import { Address } from '@ton/core';
 
@@ -1399,6 +1400,72 @@ app.get('/api/storage/download-file', async (req, res) => {
   } catch (error: any) {
     console.error('❌ Ошибка отдачи файла из bag:', error);
     return res.status(500).json({ error: error?.message || 'Failed to serve file' });
+  }
+});
+
+// Отдаёт все файлы bag'а одним zip-архивом, собранным на лету (archiver,
+// стримингом прямо в HTTP-ответ — не буферизуем весь zip в памяти/на диске,
+// важно на bag'ах, близких к заявленному в UI лимиту в 2ГБ). Это НЕ приём
+// стороннего zip-архива (который осознанно не санитизируется при заливке,
+// см. fileSanitize.ts) — контейнер собираем мы сами из уже лежащих на диске
+// (и уже прошедших санитизацию на момент заливки) файлов, новой поверхности
+// атаки не добавляет. Проверка пути — тот же паттерн, что в download-file.
+app.get('/api/storage/download-all', async (req, res) => {
+  try {
+    const bagId = typeof req.query?.bag_id === 'string' ? req.query.bag_id : '';
+    if (!BAG_ID_RE.test(bagId)) {
+      return res.status(400).json({ error: 'bag_id обязателен' });
+    }
+
+    const details = await getBagDetails(bagId);
+    if (!details.dir_name) {
+      return res.status(404).json({ error: 'Файлы ещё не скачаны на диск' });
+    }
+    if (!Array.isArray(details.files) || details.files.length === 0) {
+      return res.status(404).json({ error: 'В этом bag нет файлов' });
+    }
+
+    const realBagDir = path.join(STORAGE_UPLOADS_PATH, details.dir_name);
+    const entries: Array<{ filePath: string; name: string }> = [];
+    for (const fileInfo of details.files) {
+      const filePath = path.join(realBagDir, fileInfo.name);
+      if (!filePath.startsWith(realBagDir)) {
+        return res.status(400).json({ error: 'Некорректный путь файла' });
+      }
+      if (!fs.existsSync(filePath)) {
+        return res.status(404).json({ error: `Файл ещё не скачан на диск: ${fileInfo.name}` });
+      }
+      entries.push({ filePath, name: fileInfo.name });
+    }
+
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="${bagId}.zip"`);
+
+    // store:true (без компрессии) — большинство файлов здесь уже сжаты
+    // (аудио/видео/изображения) или это просто произвольный бинарник,
+    // compression-level выше 0 тратит CPU без выигрыша в размере и только
+    // увеличивает время до первого байта на больших bag'ах.
+    const archive = archiver('zip', { zlib: { level: 0 } });
+    archive.on('error', (err) => {
+      console.error('❌ Ошибка сборки zip для download-all:', err);
+      // Заголовки уже могли уйти клиенту (стрим начался) — корректно
+      // завершить ответ всё равно нужно, иначе соединение просто повиснет.
+      res.destroy();
+    });
+    archive.pipe(res);
+    for (const entry of entries) {
+      archive.file(entry.filePath, { name: entry.name });
+    }
+    await archive.finalize();
+    return;
+  } catch (error: any) {
+    console.error('❌ Ошибка отдачи zip из bag:', error);
+    if (!res.headersSent) {
+      res.status(500).json({ error: error?.message || 'Failed to serve zip' });
+    } else {
+      res.destroy();
+    }
+    return;
   }
 });
 
@@ -4334,7 +4401,7 @@ app.post('/api/notifications/dns-record', (req, res) => {
 // POST /api/storage/deals, этот эндпоинт только про уведомление боту.
 app.post('/api/notifications/storage-deal-created', (req, res) => {
   try {
-    const { bagId, contractAddress, providerCount, fileSizeBytes, storageDays, totalCostTon, ownerAddress, boundTo } = req.body;
+    const { bagId, contractAddress, providerCount, fileSizeBytes, storageDays, totalCostTon, ownerAddress, boundTo, fileCount, hasPassword } = req.body;
     const isTestnet = req.isTestnet;
 
     if (!bagId || !contractAddress || !providerCount || !fileSizeBytes || !storageDays || !totalCostTon || !ownerAddress) {
@@ -4344,7 +4411,11 @@ app.post('/api/notifications/storage-deal-created', (req, res) => {
       });
     }
 
-    telegramBot.sendStorageDealCreatedNotification(bagId, contractAddress, providerCount, fileSizeBytes, storageDays, totalCostTon, ownerAddress, boundTo, isTestnet);
+    telegramBot.sendStorageDealCreatedNotification(
+      bagId, contractAddress, providerCount, fileSizeBytes, storageDays, totalCostTon, ownerAddress, boundTo, isTestnet,
+      typeof fileCount === 'number' && fileCount > 0 ? fileCount : 1,
+      hasPassword === true
+    );
 
     return res.json({ success: true });
   } catch (error) {

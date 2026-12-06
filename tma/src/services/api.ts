@@ -975,6 +975,11 @@ async updateSubdomainOwner(id: number, ownerAddress: string): Promise<Subdomain>
     totalCostTon: string;
     ownerAddress: string;
     boundTo?: string;
+    fileCount: number;
+    // Заготовка под будущую фичу монетизации контента (артист заливает
+    // альбом под паролем, продаёт доступ в своих пабликах) — шифрования
+    // пока нет, вызывающий код всегда передаёт false.
+    hasPassword: boolean;
   }): Promise<void> {
     try {
       await fetch(this.addNetworkParam(`${this.baseUrl}/api/notifications/storage-deal-created`), {

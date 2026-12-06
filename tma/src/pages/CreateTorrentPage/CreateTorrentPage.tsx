@@ -282,6 +282,11 @@ const CreateTorrentPage: React.FC = () => {
 
   const [creating, setCreating] = useState(false);
   const [uploadedBytes, setUploadedBytes] = useState(0);
+  // Какой файл из многофайловой заливки грузится прямо сейчас — на одном
+  // большом файле прогресс-бар и так показывает движение, но при 10-50
+  // файлах юзер видит только общую сумму байт и не понимает, идёт ли
+  // реальная работа или заливка подвисла на одном из файлов.
+  const [currentUploadFile, setCurrentUploadFile] = useState<{ index: number; total: number; name: string } | null>(null);
   // Отдельная стадия "обработка" — заливка чанков уже завершена (100%), но
   // бэкенд ещё очищает метаданные (exiftool/ffmpeg/qpdf) перед createBag(),
   // это может занять заметно дольше секунды на больших аудио/видео/PDF.
@@ -556,6 +561,94 @@ const CreateTorrentPage: React.FC = () => {
     marginTop: '8px',
   });
 
+  // Общий блок "список файлов bag'а + Скачать все" — используется и на
+  // вкладке "Создать" (сразу после заливки, файлы уже лежат на диске у
+  // демона и раздаются, ждать оплаты провайдерам не нужно) и на вкладке
+  // "Загрузить" (после того как демон докачал bag с пиров). "Скачать все"
+  // зовёт новый /api/storage/download-all — бэкенд сам собирает zip на лету
+  // (archiver, стримингом, без буферизации всего bag'а в памяти) из уже
+  // лежащих на диске файлов. Это не то же самое, что приём стороннего
+  // zip-архива при заливке (который осознанно не санитизируется, см. дровер
+  // про безопасность скачивания выше) — тут контейнер собираем мы сами из
+  // уже проверенного содержимого, новой поверхности атаки не добавляет.
+  const TorrentFileList: React.FC<{ filesBagId: string; bagFiles: BagFileInfo[]; canDownload: boolean }> = ({
+    filesBagId,
+    bagFiles,
+    canDownload,
+  }) => (
+    <div>
+      {canDownload && bagFiles.length > 1 && (
+        <a
+          href={`${API_BASE_URL}/api/storage/download-all?bag_id=${encodeURIComponent(filesBagId)}`}
+          style={{ ...primaryButtonStyle(false), textDecoration: 'none', display: 'block', textAlign: 'center', boxSizing: 'border-box' }}
+        >
+          📦 {t('createTorrentDownloadAllButton') || 'Скачать все'}
+        </a>
+      )}
+      <div style={{ color: colors.text, fontWeight: 600, margin: '10px 0 6px' }}>
+        {t('createTorrentDownloadFiles') || 'Файлы'}:
+      </div>
+      {bagFiles.map((f) => (
+        <div
+          key={f.index}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            padding: '6px 0',
+            borderTop: `1px solid ${colors.border}`,
+            gap: '8px',
+          }}
+        >
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
+            {f.name}
+          </span>
+          {(() => {
+            // Реальный статус с бэкенда (см. BagFileInfo.sanitization), не
+            // догадка по расширению — отсутствие записи (null) трактуем как
+            // "не очищено" (fail-safe), а не как отдельный третий статус.
+            const info = f.sanitization;
+            if (info?.sanitized) {
+              return (
+                <span
+                  title={t('createTorrentSanitizedBadgeHintDownload') || 'Метаданные были очищены при публикации'}
+                  style={{
+                    fontSize: '10px', fontWeight: 700, padding: '2px 6px', borderRadius: '6px',
+                    whiteSpace: 'nowrap', color: '#16A34A', background: 'rgba(22,163,74,0.12)',
+                  }}
+                >
+                  ✓ {t('createTorrentSanitizedBadgeDownload') || 'метаданные очищены'}
+                </span>
+              );
+            }
+            return (
+              <span
+                title={t('createTorrentUnsanitizedBadgeHintDownload') || 'Формат не обрабатывается платформой — скачиваете на свой страх и риск'}
+                style={{
+                  fontSize: '10px', fontWeight: 700, padding: '2px 6px', borderRadius: '6px',
+                  whiteSpace: 'nowrap', color: '#DC2626', background: 'rgba(220,38,38,0.12)',
+                }}
+              >
+                ⚠ {t('createTorrentRiskBadgeDownload') || 'на свой риск'}
+              </span>
+            );
+          })()}
+          <span style={{ color: colors.textSecondary, whiteSpace: 'nowrap' }}>{formatBytes(f.size)}</span>
+          {canDownload && (
+            <a
+              href={`${API_BASE_URL}/api/storage/download-file?bag_id=${encodeURIComponent(filesBagId)}&file=${encodeURIComponent(f.name)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              style={{ color: colors.accent, whiteSpace: 'nowrap' }}
+            >
+              {t('createTorrentDownloadFile') || 'Скачать'} ⬇️
+            </a>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+
   // Нумерованный заголовок шага — чтобы длинная форма читалась как 3
   // понятных действия, а не сплошная простыня полей.
   const StepHeader: React.FC<{ n: number; title: string; done?: boolean }> = ({ n, title, done }) => (
@@ -741,6 +834,7 @@ const CreateTorrentPage: React.FC = () => {
     if (files.length === 0 || creating) return;
     setCreating(true);
     setCreateError(null);
+    setCurrentUploadFile(null);
     setBagId(null);
     setBagDetails(null);
     setBindResult(null);
@@ -759,12 +853,15 @@ const CreateTorrentPage: React.FC = () => {
         setUploadedBytes(sum);
       };
 
-      for (const file of files) {
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        setCurrentUploadFile({ index: i + 1, total: files.length, name: file.name });
         await uploadFileResumable(sessionId, file, received[file.name] || 0, (uploaded) => {
           progressByFile.set(file.name, uploaded);
           reportProgress();
         });
       }
+      setCurrentUploadFile(null);
 
       setFinalizing(true);
       let data: { bagId: string };
@@ -807,6 +904,7 @@ const CreateTorrentPage: React.FC = () => {
       );
     } finally {
       setCreating(false);
+      setCurrentUploadFile(null);
     }
   };
 
@@ -974,6 +1072,11 @@ const CreateTorrentPage: React.FC = () => {
       totalCostTon: formatTon(totalCostNanoTon),
       ownerAddress: userAddress!,
       boundTo: boundTo || undefined,
+      fileCount: files.length,
+      // Заготовка под будущую фичу монетизации (артист заливает альбом под
+      // своим паролем, продаёт доступ в пабликах) — шифрования контента
+      // пока нет вообще, поле всегда false до появления самой фичи.
+      hasPassword: false,
     });
   };
 
@@ -1497,7 +1600,16 @@ const CreateTorrentPage: React.FC = () => {
                   <span>{t('createTorrentUploading') || 'Загрузка провайдерам'}...</span>
                   <span style={{ fontSize: '12px', fontWeight: 500, opacity: 0.85 }}>
                     {formatBytes(uploadedBytes)} / {formatBytes(totalBytes)}
+                    {totalBytes > 0 && ` (${Math.min(100, Math.round((uploadedBytes / totalBytes) * 100))}%)`}
                   </span>
+                  {currentUploadFile && currentUploadFile.total > 1 && (
+                    <span style={{ fontSize: '11px', fontWeight: 500, opacity: 0.75, maxWidth: '240px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {(t('createTorrentUploadingFileOf') || 'Файл {current} из {total}')
+                        .replace('{current}', String(currentUploadFile.index))
+                        .replace('{total}', String(currentUploadFile.total))}
+                      : {currentUploadFile.name}
+                    </span>
+                  )}
                 </span>
               ) : (
                 t('createTorrentButton') || 'Создать bagID'
@@ -1593,6 +1705,25 @@ const CreateTorrentPage: React.FC = () => {
                     </button>
                   </div>
                 )}
+              </div>
+            )}
+
+            {/* Файлы уже лежат на диске у демона и раздаются сразу после
+                finalize — ждать оплаты провайдерам не нужно, чтобы юзер мог
+                скачать то, что только что залил (например, проверить себя
+                на большом/многофайловом bag'е). */}
+            {bagId && bagDetails?.files && bagDetails.files.length > 0 && (
+              <div
+                style={{
+                  marginTop: '16px',
+                  padding: '12px',
+                  borderRadius: '10px',
+                  border: `1px solid ${colors.border}`,
+                  fontSize: '12px',
+                  color: colors.text,
+                }}
+              >
+                <TorrentFileList filesBagId={bagId} bagFiles={bagDetails.files} canDownload />
               </div>
             )}
 
@@ -1783,69 +1914,11 @@ const CreateTorrentPage: React.FC = () => {
                     )}
 
                     {downloadDetails.files && downloadDetails.files.length > 0 && (
-                      <div>
-                        <div style={{ color: colors.text, fontWeight: 600, marginBottom: '6px' }}>
-                          {t('createTorrentDownloadFiles') || 'Файлы'}:
-                        </div>
-                        {downloadDetails.files.map((f) => (
-                          <div
-                            key={f.index}
-                            style={{
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'space-between',
-                              padding: '6px 0',
-                              borderTop: `1px solid ${colors.border}`,
-                              gap: '8px',
-                            }}
-                          >
-                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
-                              {f.name}
-                            </span>
-                            {(() => {
-                              // Реальный статус с бэкенда (см. BagFileInfo.sanitization), не
-                              // догадка по расширению — отсутствие записи (null) трактуем как
-                              // "не очищено" (fail-safe), а не как отдельный третий статус.
-                              const info = f.sanitization;
-                              if (info?.sanitized) {
-                                return (
-                                  <span
-                                    title={t('createTorrentSanitizedBadgeHintDownload') || 'Метаданные были очищены при публикации'}
-                                    style={{
-                                      fontSize: '10px', fontWeight: 700, padding: '2px 6px', borderRadius: '6px',
-                                      whiteSpace: 'nowrap', color: '#16A34A', background: 'rgba(22,163,74,0.12)',
-                                    }}
-                                  >
-                                    ✓ {t('createTorrentSanitizedBadgeDownload') || 'метаданные очищены'}
-                                  </span>
-                                );
-                              }
-                              return (
-                                <span
-                                  title={t('createTorrentUnsanitizedBadgeHintDownload') || 'Формат не обрабатывается платформой — скачиваете на свой страх и риск'}
-                                  style={{
-                                    fontSize: '10px', fontWeight: 700, padding: '2px 6px', borderRadius: '6px',
-                                    whiteSpace: 'nowrap', color: '#DC2626', background: 'rgba(220,38,38,0.12)',
-                                  }}
-                                >
-                                  ⚠ {t('createTorrentRiskBadgeDownload') || 'на свой риск'}
-                                </span>
-                              );
-                            })()}
-                            <span style={{ color: colors.textSecondary, whiteSpace: 'nowrap' }}>{formatBytes(f.size)}</span>
-                            {downloadDetails.completed && (
-                              <a
-                                href={`${API_BASE_URL}/api/storage/download-file?bag_id=${encodeURIComponent(downloadBagId)}&file=${encodeURIComponent(f.name)}`}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                style={{ color: colors.accent, whiteSpace: 'nowrap' }}
-                              >
-                                {t('createTorrentDownloadFile') || 'Скачать'} ⬇️
-                              </a>
-                            )}
-                          </div>
-                        ))}
-                      </div>
+                      <TorrentFileList
+                        filesBagId={downloadBagId}
+                        bagFiles={downloadDetails.files}
+                        canDownload={!!downloadDetails.completed}
+                      />
                     )}
                   </div>
                 )}
