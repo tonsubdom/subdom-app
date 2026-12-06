@@ -704,8 +704,9 @@ const initializeDatabase = (db: SqliteDatabase) => {
     -- цикл proof_storage — только тогда наш узел безопасно перестаёт быть
     -- единственным сидом и чистит uploadDir (см. services/storageDealsChecker.ts).
     -- Строка создаётся сразу при заливке (contractAddress ещё NULL, до
-    -- оплаты провайдеру) — если сделка так и не оплачена, строка просто
-    -- висит нерелизнутой навсегда, это ожидаемо (TODO квот пока не решает).
+    -- оплаты провайдеру). Если сделка так и не оплачена дольше суток —
+    -- checkAbandonedUploads в storageDealsChecker.ts сам снимает bag с
+    -- демона и удаляет строку+uploadDir (не просто TODO, см. 2026-12-06).
     CREATE TABLE IF NOT EXISTS storage_deals (
       bagId TEXT PRIMARY KEY,
       uploadDir TEXT NOT NULL,

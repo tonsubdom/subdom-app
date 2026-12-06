@@ -580,6 +580,8 @@ const CreateTorrentPage: React.FC = () => {
       {canDownload && bagFiles.length > 1 && (
         <a
           href={`${API_BASE_URL}/api/storage/download-all?bag_id=${encodeURIComponent(filesBagId)}`}
+          target="_blank"
+          rel="noopener noreferrer"
           style={{ ...primaryButtonStyle(false), textDecoration: 'none', display: 'block', textAlign: 'center', boxSizing: 'border-box' }}
         >
           📦 {t('createTorrentDownloadAllButton') || 'Скачать все'}
@@ -1708,10 +1710,17 @@ const CreateTorrentPage: React.FC = () => {
               </div>
             )}
 
-            {/* Файлы уже лежат на диске у демона и раздаются сразу после
-                finalize — ждать оплаты провайдерам не нужно, чтобы юзер мог
-                скачать то, что только что залил (например, проверить себя
-                на большом/многофайловом bag'е). */}
+            {/* Только подтверждение состава bag'а (имя/размер/бейдж
+                санитизации) — без кнопок "Скачать", по прямому фидбеку
+                юзера: на этом шаге провайдеры ещё не оплачены, предлагать
+                скачивание рано и сбивает с толку. Удаление отдельного файла
+                здесь технически не имеет смысла реализовывать — bagId и
+                merkle-хеш уже посчитаны ОТ ТОЧНОГО набора файлов в finalize
+                (createBag), убрать один файл без создания нового bag'а
+                (заново через весь флоу) нельзя. Если юзер передумал — проще
+                начать заново (resetCreateFlow), а не чинить пересчёт на
+                месте. Зависшие неоплаченные сессии на диске — см. отдельную
+                задачу автоочистки в Kanban/Log.md. */}
             {bagId && bagDetails?.files && bagDetails.files.length > 0 && (
               <div
                 style={{
@@ -1723,7 +1732,7 @@ const CreateTorrentPage: React.FC = () => {
                   color: colors.text,
                 }}
               >
-                <TorrentFileList filesBagId={bagId} bagFiles={bagDetails.files} canDownload />
+                <TorrentFileList filesBagId={bagId} bagFiles={bagDetails.files} canDownload={false} />
               </div>
             )}
 
