@@ -25,7 +25,7 @@ import { useTheme } from '@/contexts/ThemeContext';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { AppDispatch } from '@/store/store';
 import { setStorageRecord } from '@/store/dns/dnsRecordsSlice';
-import { resolveDomainNftAddress, fetchSiteAndStorageRecords } from '@/services/ownerMetaService';
+import { resolveDomainNftAddress, fetchSiteAndStorageRecords, fetchAllOwnerDnsText } from '@/services/ownerMetaService';
 import {
   calculateStorageCostNanoTon,
   prepareStorageDeal,
@@ -332,6 +332,16 @@ const CreateTorrentPage: React.FC = () => {
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [downloadDetails, setDownloadDetails] = useState<BagDetails | null>(null);
   const [downloadStalled, setDownloadStalled] = useState(false);
+  // Блокчейн-профиль домена/субдомена (аватар/название/описание/категория) —
+  // только когда ввод резолвился как домен (не как сырой bagID — у него
+  // профиля нет, это не NFT-адрес). Даёт контекст "что это" перед тем, как
+  // юзер скачает содержимое — по прямому запросу юзера.
+  const [downloadDomainProfile, setDownloadDomainProfile] = useState<{
+    title: string | null;
+    description: string | null;
+    category: string | null;
+    avatarUrl: string | null;
+  } | null>(null);
   // Пришли по диплинку из бота с уже готовым значением (?bagId=&tab=download)
   // — акцент на кнопку "Загрузить", юзеру остаётся только нажать её.
   const [downloadButtonPulse, setDownloadButtonPulse] = useState(false);
@@ -755,6 +765,7 @@ const CreateTorrentPage: React.FC = () => {
     setDownloadDetails(null);
     setDownloadBagId(null);
     setDownloadStalled(false);
+    setDownloadDomainProfile(null);
     stopDownloadPolling();
 
     try {
@@ -770,7 +781,23 @@ const CreateTorrentPage: React.FC = () => {
         if (!resolved) {
           throw new Error(t('createTorrentDomainNotFound') || 'Домен не найден');
         }
-        const records = await fetchSiteAndStorageRecords(resolved.nftAddress, isTestnet);
+        // Профиль и site/storage-записи — независимые dnsresolve-вызовы по
+        // одному и тому же nftAddress, читаем параллельно. Профиль чисто
+        // информативный (контекст "что это" над результатом) — его неудача
+        // не должна блокировать сам поиск bagID, поэтому не await'им его
+        // отдельно и не бросаем на нём ошибку.
+        const [records, profile] = await Promise.all([
+          fetchSiteAndStorageRecords(resolved.nftAddress, isTestnet),
+          fetchAllOwnerDnsText(resolved.nftAddress, isTestnet).catch(() => null),
+        ]);
+        if (profile && (profile.title || profile.description || profile.category || profile.picture || profile.icon)) {
+          setDownloadDomainProfile({
+            title: profile.title,
+            description: profile.description,
+            category: profile.category,
+            avatarUrl: profile.picture || profile.icon || null,
+          });
+        }
         if (!records.storageBagId) {
           throw new Error(t('createTorrentDownloadNoBagId') || 'У этого домена нет привязанного bagID');
         }
@@ -1869,6 +1896,39 @@ const CreateTorrentPage: React.FC = () => {
             </button>
 
             {downloadError && <p style={{ fontSize: '12px', color: colors.error, marginTop: '12px' }}>{downloadError}</p>}
+
+            {downloadDomainProfile && (
+              <div
+                style={{
+                  marginTop: '16px',
+                  padding: '12px',
+                  borderRadius: '10px',
+                  border: `1px solid ${colors.border}`,
+                  display: 'flex',
+                  gap: '12px',
+                  alignItems: 'flex-start',
+                }}
+              >
+                {downloadDomainProfile.avatarUrl && (
+                  <img
+                    src={downloadDomainProfile.avatarUrl}
+                    alt=""
+                    style={{ width: '56px', height: '56px', borderRadius: '10px', objectFit: 'cover', flexShrink: 0 }}
+                  />
+                )}
+                <div style={{ fontSize: '12px', color: colors.text, minWidth: 0 }}>
+                  {downloadDomainProfile.title && (
+                    <div style={{ fontWeight: 700, marginBottom: '2px' }}>{downloadDomainProfile.title}</div>
+                  )}
+                  {downloadDomainProfile.description && (
+                    <div style={{ color: colors.textSecondary, marginBottom: '2px' }}>{downloadDomainProfile.description}</div>
+                  )}
+                  {downloadDomainProfile.category && (
+                    <div style={{ fontSize: '11px', color: colors.accent }}>{downloadDomainProfile.category}</div>
+                  )}
+                </div>
+              </div>
+            )}
 
             {downloadBagId && (
               <div

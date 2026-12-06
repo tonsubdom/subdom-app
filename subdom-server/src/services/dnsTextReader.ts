@@ -11,6 +11,23 @@ import { createHash } from 'crypto';
 
 const TONCENTER_API_KEY = process.env.TONCENTER_API_KEY;
 
+// Та же мера, что уже применена на фронте (tma/src/pages/AddSubdomainPage/
+// flipTimer/fetchWithRetry.ts) для точно того же класса проблемы: холодный
+// запуск (бот зовёт этот модуль сразу по тексту-команде, без разогрева) —
+// burst от других процессов легко выбивает 429 у toncenter ровно в момент
+// резолва. Без ретрая весь резолв/чтение профиля тихо проваливалось бы в
+// null на первой попытке.
+async function fetchWithRetry(url: string, init: RequestInit, maxRetries = 2, retryDelayMs = 600): Promise<Response> {
+  let response = await fetch(url, init);
+  let attempt = 0;
+  while (response.status === 429 && attempt < maxRetries) {
+    await new Promise((resolve) => setTimeout(resolve, retryDelayMs * (attempt + 1)));
+    response = await fetch(url, init);
+    attempt++;
+  }
+  return response;
+}
+
 const CATEGORY_TITLE = 'title';
 const CATEGORY_DESCRIPTION = 'description';
 const CATEGORY_CATEGORY = 'category';
@@ -90,7 +107,7 @@ async function fetchSelfDnsRecordsDict(
   const { beginCell } = await import('@ton/core');
   const selfMarkerBoc = beginCell().storeUint(0, 8).endCell().toBoc().toString('base64');
 
-  const response = await fetch(apiUrl, {
+  const response = await fetchWithRetry(apiUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -224,4 +241,122 @@ export async function fetchSiteAndStorageRecords(
   } catch {
     return empty;
   }
+}
+
+// ==================== РЕЗОЛВ ДОМЕНА → АДРЕС NFT-АЙТЕМА ====================
+// Серверный порт tma/src/services/ownerMetaService.ts (resolveDomainNftAddress/
+// resolveDomainViaTonapi/resolveDomainViaFullChain/dnsResolveChain) — нужен,
+// чтобы бот сам резолвил домен/субдомен, который юзер ввёл текстом в меню
+// "Оператор" (см. handleOperatorDomainInput в tgBot-sqlite.ts), вместо того
+// чтобы просто генерировать диплинк "на слепую" без какого-либо контекста.
+// Держать в синхроне с ownerMetaService.ts при изменении формата.
+
+export interface ResolvedDomain {
+  nftAddress: string;
+  ownerAddress: string;
+}
+
+async function resolveDomainViaTonapi(domain: string): Promise<ResolvedDomain | null> {
+  const res = await fetchWithRetry(`https://tonapi.io/v2/dns/${encodeURIComponent(domain)}`, {});
+  if (!res.ok) return null;
+  const data: any = await res.json();
+  const addr = data?.item?.address;
+  const owner = data?.item?.owner?.address;
+  if (!addr || !owner) return null;
+  return {
+    nftAddress: Address.parse(addr).toString({ bounceable: true }),
+    ownerAddress: Address.parse(owner).toString({ bounceable: true }),
+  };
+}
+
+const MAINNET_ROOT_DNS = '-1:e56754f83426f69b09267bd876ac97c44821345b7e266bd956a7bfbfb98df35c';
+const TESTNET_ROOT_DNS = '-1:efe71d13860afaa6aeaeaf636f9168487f80f1031b0bf8d939ae49d3ea7f7da0';
+
+/** TEP-81 domainToBytes — реверс лейблов через null-байты, с ведущим null-байтом (см. tonweb DnsUtils.js). */
+function domainToBytes(domain: string): Buffer {
+  const labels = domain.toLowerCase().split('.');
+  if (labels.some((l) => l.length === 0)) throw new Error('domain name cannot have an empty component');
+  const parts: Buffer[] = [];
+  for (const label of [...labels].reverse()) {
+    parts.push(Buffer.from(label, 'utf8'), Buffer.from([0]));
+  }
+  let raw = Buffer.concat(parts);
+  if (raw.length < 126) raw = Buffer.concat([Buffer.from([0]), raw]);
+  return raw;
+}
+
+/** Один шаг рекурсивного dnsresolve — при неполном резолве прыгает на dns_next_resolver и продолжает с остатком байт. */
+async function dnsResolveChain(address: string, rawDomainBytes: Buffer, isTestnet: boolean): Promise<string | null> {
+  const lenBits = rawDomainBytes.length * 8;
+  const { beginCell } = await import('@ton/core');
+  const sliceBoc = beginCell().storeBuffer(rawDomainBytes).endCell().toBoc().toString('base64');
+
+  const base = isTestnet
+    ? 'https://testnet.toncenter.com/api/v3/runGetMethod'
+    : 'https://toncenter.com/api/v3/runGetMethod';
+  const apiUrl = TONCENTER_API_KEY ? `${base}?api_key=${encodeURIComponent(TONCENTER_API_KEY)}` : base;
+
+  const response = await fetchWithRetry(apiUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      address,
+      method: 'dnsresolve',
+      stack: [
+        { type: 'slice', value: sliceBoc },
+        { type: 'num', value: '0' },
+      ],
+    }),
+  });
+  if (!response.ok) return null;
+  const data: any = await response.json();
+  if (!data?.stack || data.stack.length < 2) return null;
+
+  const resultLenEntry = data.stack[0];
+  const cellEntry = data.stack[1];
+  if (!resultLenEntry || resultLenEntry.type !== 'num') return null;
+  const resultLen = parseInt(resultLenEntry.value, 16);
+  if (!resultLen || resultLen % 8 !== 0 || resultLen > lenBits) return null;
+
+  if (resultLen === lenBits) {
+    return address;
+  }
+  if (!cellEntry || cellEntry.type !== 'cell') return null;
+
+  try {
+    const nextCell = Cell.fromBoc(Buffer.from(cellEntry.value, 'base64'))[0];
+    if (!nextCell) return null;
+    const slice = nextCell.beginParse();
+    slice.loadUint(16); // dns_next_resolver record prefix (0xba93)
+    const nextAddress = slice.loadAddress();
+    return dnsResolveChain(nextAddress.toRawString(), rawDomainBytes.subarray(resultLen / 8), isTestnet);
+  } catch {
+    return null;
+  }
+}
+
+async function resolveDomainViaFullChain(domain: string, isTestnet: boolean): Promise<ResolvedDomain | null> {
+  try {
+    const rootAddress = isTestnet ? TESTNET_ROOT_DNS : MAINNET_ROOT_DNS;
+    const finalAddress = await dnsResolveChain(rootAddress, domainToBytes(domain), isTestnet);
+    if (!finalAddress) return null;
+    return {
+      nftAddress: Address.parse(finalAddress).toString({ bounceable: true, testOnly: isTestnet }),
+      ownerAddress: '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Ищет dns_item-адрес домена/субдомена. Сначала быстрый путь через tonapi.io
+ * (только корневые .ton-домены и t.me-юзернеймы — на поддомены отдаёт 404),
+ * при неудаче — полный TEP-81 резолв от корня сети, который резолвит ЛЮБОЙ
+ * поддомен ЛЮБОЙ коллекции.
+ */
+export async function resolveDomainNftAddress(domain: string, isTestnet: boolean = false): Promise<ResolvedDomain | null> {
+  const viaTonapi = await resolveDomainViaTonapi(domain);
+  if (viaTonapi) return viaTonapi;
+  return resolveDomainViaFullChain(domain, isTestnet);
 }

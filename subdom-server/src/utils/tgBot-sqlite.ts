@@ -1738,7 +1738,7 @@ import TelegramBot from 'node-telegram-bot-api';
 import dotenv from 'dotenv';
 import Database from 'better-sqlite3';
 import { Address } from '@ton/core';
-import { fetchAllOwnerDnsText, fetchSiteAndStorageRecords } from '../services/dnsTextReader';
+import { fetchAllOwnerDnsText, fetchSiteAndStorageRecords, resolveDomainNftAddress } from '../services/dnsTextReader';
 import { getAllSecurityStats, categorizeJail } from './fail2banStats';
 
 // Загружаем переменные окружения
@@ -3608,9 +3608,35 @@ ${text.substring(0, 1000)}${text.length > 1000 ? '...' : ''}
       });
     } else if (kind === 'torrent-download') {
       const link = DeeplinkUtils.generateTorrentDownloadLinkForDomain(domain);
-      await this.bot!.sendMessage(chatId, $.torrentLinkReady.replace('{domain}', domain), {
-        reply_markup: { inline_keyboard: [[{ text: $.btnTorrentDownload, url: link }]] },
-      });
+      const baseText = $.torrentLinkReady.replace('{domain}', domain);
+      const keyboard = [[{ text: $.btnTorrentDownload, url: link }]];
+
+      // Обогащаем блокчейн-профилем (аватар/название/описание/категория) —
+      // раньше здесь не было никакого резолва домена, просто текст+кнопка
+      // "наугад". Резолв может не сработать (домен не найден, сетевая
+      // проблема) — в этом случае падаем назад на старое поведение
+      // (текст+кнопка без фото), не показываем юзеру ошибку резолва ради
+      // чисто вспомогательной карточки. Только mainnet, по тому же решению,
+      // что и у соседнего "Попросить трафик" (операторское меню не ведёт
+      // network бота per-chat).
+      try {
+        const resolved = await resolveDomainNftAddress(domain, false);
+        if (resolved) {
+          const profile = await fetchAllOwnerDnsText(resolved.nftAddress, false);
+          const fieldLines = [
+            profile.title ? `${$.fieldTitle}: ${profile.title}` : null,
+            profile.description ? `${$.fieldDescription}: ${profile.description}` : null,
+            profile.category ? `${$.fieldCategory}: ${profile.category}` : null,
+          ].filter(Boolean);
+          const caption = fieldLines.length ? `${baseText}\n\n${fieldLines.join('\n')}` : baseText;
+          await this.sendPhotoWithCaption(chatId.toString(), profile.picture || profile.icon, caption, keyboard);
+          return;
+        }
+      } catch (error) {
+        console.error('❌ Ошибка резолва блокчейн-профиля для торрент-диплинка:', error);
+      }
+
+      await this.bot!.sendMessage(chatId, baseText, { reply_markup: { inline_keyboard: keyboard } });
     } else if (kind === 'traffic-domain') {
       await this.handleTrafficDomainInput(chatId, domain, $);
     }
