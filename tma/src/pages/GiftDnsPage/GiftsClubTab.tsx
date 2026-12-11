@@ -64,6 +64,14 @@ const SHOWCASE_NUMS = [7777, 8080, 5353, 2022, 1011, 7707, 911];
 const REVEAL_STEP_MS = 1500;
 const REVEAL_FIRST_MS = 800;
 
+// Цена минта (уточнение Виктора 2026-12-11: старт 0.1 GRAM — заменяет
+// ранее фиксированные 0.05). Повышается с каждым минтом на фиксированный
+// шаг; кто раньше — дешевле. Шаг под формулу 10k: последняя ≈ 99.99 < 100.
+// Реальная цена от числа минтов читается ончейн с контрактом (раунд 1) —
+// пока показываем стартовую и следующую как превью механики.
+const MINT_START_PRICE_GRAM = 0.1;
+const MINT_PRICE_STEP_GRAM = 0.00999;
+
 // Реферальный код webdom (заводится Виктором на webdom.market/referrals).
 // Пока пуст — ссылка работает без рефералки; код подставляется через env,
 // не хардкодом (см. память subdom-webdom-referral-links).
@@ -119,12 +127,12 @@ const scrollToRef = (ref: { current: HTMLDivElement | null }) => {
 };
 
 // Хедер (уточнение Виктора 2026-12-11): вместо стокового 🎁 — маленькая
-// Lottie самого дорогого REDO на чёрном (#15367 — 7999 GRAM, топ листингов
-// Fragment по цене; модель Ghost Rider 1.3%, фон Black 2.6%, символ Burger
-// 0.5%), после DNS — анимированный #1991 как символ DNS-записей в сети.
-// Рендер — тот же паттерн, что у карточки «Каталог» IndexPage (lottie-react
-// + кэш на модуле). Фолбэк при ошибке загрузки — статичная картинка.
-const HEADER_REDO_LOTTIE_URL = 'https://nft.fragment.com/gift/resistancedog-15367.lottie.json';
+// Lottie REDO #7777 на чёрном (выбор Виктора — НЕ самый дорогой; для
+// справки: топ листинга Fragment #15367 за 7999 GRAM), после DNS —
+// анимированный #1991 как символ DNS-записей в сети. Рендер — тот же
+// паттерн, что у карточки «Каталог» IndexPage (lottie-react + кэш на
+// модуле). Фолбэк при ошибке загрузки — статичная картинка.
+const HEADER_REDO_LOTTIE_URL = 'https://nft.fragment.com/gift/resistancedog-7777.lottie.json';
 const HEADER_DNS_LOTTIE_URL = 'https://nft.fragment.com/gift/resistancedog-1991.lottie.json';
 const headerLottieCache: Record<string, object> = {};
 const headerLottiePromises: Record<string, Promise<object>> = {};
@@ -656,7 +664,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
           страницы блокчейн-профиля (monospace + accent + свечение). */}
       <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 1.25, mb: 1.5 }}>
         <Box sx={{ background: '#000000', borderRadius: '10px', p: '3px', display: 'flex', border: `1px solid ${colors.border}` }}>
-          <HeaderLottie url={HEADER_REDO_LOTTIE_URL} fallbackSrc={giftImageUrl('resistancedog', 15367, 'small')} size={30} />
+          <HeaderLottie url={HEADER_REDO_LOTTIE_URL} fallbackSrc={giftImageUrl('resistancedog', 7777, 'small')} size={30} />
         </Box>
         <Typography
           sx={{
@@ -692,6 +700,39 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
             </Typography>
           </Box>
         ))}
+      </Box>
+
+      {/* Три таба переключения режимов — НАД блоком с инпутом
+          (уточнение Виктора 2026-12-11): 10k Club / TOP HOLDERS / Свободный */}
+      <Box sx={{ display: 'flex', gap: 0.75, justifyContent: 'center', mb: 1.5, flexWrap: 'wrap' }}>
+        {([
+          { id: 'club' as const, label: '10k Club' },
+          { id: 'holders' as const, label: 'TOP HOLDERS' },
+          { id: 'free' as const, label: t('giftsModeFree') || 'Свободный' },
+        ]).map((m) => {
+          const active = mode === m.id;
+          return (
+            <Box
+              key={m.id}
+              component="button"
+              onClick={() => switchMode(m.id)}
+              sx={{
+                border: `1px solid ${active ? 'transparent' : colors.border}`,
+                borderRadius: '20px',
+                px: 1.75,
+                py: 0.5,
+                fontSize: '12px',
+                fontWeight: 700,
+                cursor: 'pointer',
+                background: active ? colors.accentGradient : colors.cardBg,
+                color: active ? (isDark ? '#000000' : '#FFFFFF') : colors.textSecondary,
+                transition: 'background 0.2s, color 0.2s',
+              }}
+            >
+              {m.label}
+            </Box>
+          );
+        })}
       </Box>
 
       {mode === 'free' && (
@@ -758,39 +799,6 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
             {phase === 'loading' ? '...' : t('giftsSpin') || 'Крутить'}
           </Button>
         </Box>
-      </Box>
-
-      {/* Три таба переключения режимов — непосредственно НАД рулеткой
-          (уточнение Виктора 2026-12-11): 10k Club / TOP HOLDERS / Свободный */}
-      <Box sx={{ display: 'flex', gap: 0.75, justifyContent: 'center', mb: 1.5, flexWrap: 'wrap' }}>
-        {([
-          { id: 'club' as const, label: '10k Club' },
-          { id: 'holders' as const, label: 'TOP HOLDERS' },
-          { id: 'free' as const, label: t('giftsModeFree') || 'Свободный' },
-        ]).map((m) => {
-          const active = mode === m.id;
-          return (
-            <Box
-              key={m.id}
-              component="button"
-              onClick={() => switchMode(m.id)}
-              sx={{
-                border: `1px solid ${active ? 'transparent' : colors.border}`,
-                borderRadius: '20px',
-                px: 1.75,
-                py: 0.5,
-                fontSize: '12px',
-                fontWeight: 700,
-                cursor: 'pointer',
-                background: active ? colors.accentGradient : colors.cardBg,
-                color: active ? (isDark ? '#000000' : '#FFFFFF') : colors.textSecondary,
-                transition: 'background 0.2s, color 0.2s',
-              }}
-            >
-              {m.label}
-            </Box>
-          );
-        })}
       </Box>
 
       {mode === 'holders' && (
@@ -1144,6 +1152,26 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
             </Box>
           ))}
 
+          {/* Цена крупными цифрами — над кнопкой «Создать НФТ», в низу
+              итоговой карточки (уточнение Виктора 2026-12-11) */}
+          <Box sx={{ textAlign: 'center', my: 1.5 }}>
+            <Typography
+              sx={{
+                fontFamily: 'monospace',
+                fontSize: '34px',
+                fontWeight: 800,
+                lineHeight: 1.1,
+                color: colors.accent,
+                textShadow: `0 0 14px ${colors.shadow}`,
+              }}
+            >
+              {MINT_START_PRICE_GRAM} GRAM
+            </Typography>
+            <Typography sx={{ fontSize: '11px', color: colors.textSecondary, mt: 0.25 }}>
+              {t('giftsNextPrice') || 'Следующая цена'}: {(MINT_START_PRICE_GRAM + MINT_PRICE_STEP_GRAM).toFixed(2)} GRAM
+            </Typography>
+          </Box>
+
           <Button
             fullWidth
             onClick={handleMintPreview}
@@ -1178,6 +1206,15 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
           </Typography>
         </Box>
       )}
+
+      {/* Футер-дисклеймер: правила минта и повышение цены (уточнение
+          Виктора 2026-12-11) */}
+      <Box sx={{ mt: 2, px: 1 }}>
+        <Typography sx={{ fontSize: '10px', color: colors.textSecondary, lineHeight: 1.5, textAlign: 'center' }}>
+          {t('giftsMintDisclaimer') ||
+            'Правила минта: стартовая цена 0.1 GRAM, с каждым минтом цена повышается на фиксированный шаг — ранние участники платят меньше. Минт 10k Club возможен только владельцу домена с соответствующим номером; владение самим гифтом не требуется.'}
+        </Typography>
+      </Box>
     </Box>
   );
 };
