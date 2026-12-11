@@ -6,6 +6,7 @@ import { useTonWallet } from '@tonconnect/ui-react';
 import { Link } from "@/components/Link/Link.tsx";
 import { Page } from "@/components/Page";
 import { hapticImpact } from "@/utils/haptics";
+import { sanitizeGiftLottie } from "@/utils/giftLottie";
 import { useLanguage } from '@/contexts/LanguageContext';
 import { useTheme } from '@/contexts/ThemeContext';
 import { useTutorial } from '@/contexts/TutorialContext';
@@ -35,8 +36,9 @@ function loadSharedLottie(): Promise<object> {
     sharedLottiePromise = fetch(SHARED_GIFT_LOTTIE_URL)
       .then((res) => res.json())
       .then((data) => {
-        sharedLottieCache = data;
-        return data;
+        const clean = sanitizeGiftLottie(data);
+        sharedLottieCache = clean;
+        return clean;
       });
   }
   return sharedLottiePromise;
