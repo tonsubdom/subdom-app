@@ -206,6 +206,11 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
   // free — свободный режим: выбираешь конкретную коллекцию гифтов + номер.
   const [mode, setMode] = useState<'club' | 'holders' | 'free'>('club');
   const [freeCollection, setFreeCollection] = useState('');
+  // Telegram-профиль — опциональный шаг (решение Виктора 2026-12-11):
+  // галочка СТОИТ изначально, юзер может СНЯТЬ её и отключить шаг —
+  // не заставляем деанониться. Юзернейм сам по себе тоже по желанию.
+  const [tgUsername, setTgUsername] = useState('');
+  const [tgEnabled, setTgEnabled] = useState(true);
   const [numberInput, setNumberInput] = useState(initialNumber ?? '');
   const [num, setNum] = useState<number | null>(null);
   const [phase, setPhase] = useState<Phase>('idle');
@@ -686,7 +691,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
       <Box style={{ ...cardStyle, padding: '12px 16px' }}>
         {[
           { icon: '🖼️', text: t('giftsFeatureAvatar') || 'Аватар NFT — новый NFT берёт картинку гифта' },
-          { icon: '✈️', text: t('giftsFeatureTelegram') || 'Telegram-профиль — редирект на ваш Telegram-аккаунт' },
+          { icon: '✈️', text: t('giftsFeatureTelegram') || 'Telegram-профиль — редирект на ваш аккаунт в Telegram (по желанию)' },
           { icon: '🪪', text: t('giftsFeatureProfile') || 'Блокчейн-профиль — имя, описание, категория ончейн' },
           { icon: '💸', text: t('giftsFeatureTransfer') || 'Перевод — диплинк в кошелёк с забитым адресатом' },
           { icon: '🌐', text: t('giftsFeatureSite') || 'Сайт — tonsite на твоём домене' },
@@ -1109,6 +1114,44 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
               </Box>
             </Alert>
           )}
+
+          {/* Telegram-профиль — ОПЦИОНАЛЬНЫЙ шаг: инпут юзернейма + чекбокс
+              «отключить» рядом (уточнение Виктора 2026-12-11). */}
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 0.5 }}>
+            <Typography sx={{ fontFamily: 'monospace', fontSize: '13px', color: colors.textSecondary, minWidth: 92, flexShrink: 0 }}>
+              {t('giftsStepTelegram') || 'Telegram'}:
+            </Typography>
+            <input
+              type="text"
+              value={tgUsername}
+              disabled={!tgEnabled}
+              placeholder={t('giftsTgPlaceholder') || 'Юзернейм (по желанию)'}
+              onChange={(e) =>
+                setTgUsername(e.target.value.replace(/^@/, '').replace(/[^A-Za-z0-9_]/g, '').slice(0, 32))
+              }
+              style={{ ...inputStyle, flex: 1, marginBottom: 0, opacity: tgEnabled ? 1 : 0.5 }}
+            />
+            {tgUsername && tgEnabled && (
+              <span style={{ color: '#22C55E', fontSize: '16px', fontWeight: 700, flexShrink: 0 }}>✓</span>
+            )}
+          </Box>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, mb: 1.5, pl: '100px' }}>
+            <input
+              type="checkbox"
+              id="giftsTgEnable"
+              checked={tgEnabled}
+              onChange={(e) => setTgEnabled(e.target.checked)}
+              style={{ width: 14, height: 14, cursor: 'pointer' }}
+            />
+            <label htmlFor="giftsTgEnable" style={{ fontSize: '11px', color: colors.textSecondary, cursor: 'pointer' }}>
+              {t('giftsTgInclude') || 'Добавить Telegram-профиль'}
+            </label>
+            {!tgEnabled && (
+              <Typography sx={{ fontSize: '11px', color: colors.textSecondary }}>
+                — {t('giftsTgDisabled') || 'отключено'}
+              </Typography>
+            )}
+          </Box>
 
           {/* Авто-шаги: «???» до «Создать НФТ», затем поочерёдная печать */}
           {mintValues.map((row, i) => (
