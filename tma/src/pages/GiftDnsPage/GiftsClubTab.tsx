@@ -244,10 +244,15 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
   // не заставляем деанониться. Юзернейм сам по себе тоже по желанию.
   const [tgUsername, setTgUsername] = useState('');
   const [tgEnabled, setTgEnabled] = useState(true);
+  // 10k Club — один шаг без инпута (решение 2026-12-11): номер берётся из
+  // привязанного 4н домена кошелька; если его нет — подсказка заминтить.
+  const [noClubDomain, setNoClubDomain] = useState(false);
   const [numberInput, setNumberInput] = useState(initialNumber ?? '');
   const [num, setNum] = useState<number | null>(null);
   const [phase, setPhase] = useState<Phase>('idle');
   const [gifts, setGifts] = useState<GiftItem[]>([]);
+  // Остановка рулетки ПРЕДРЕШЕНА вводом (без рандома): индекс цели в списке.
+  const [spinTargetIdx, setSpinTargetIdx] = useState(0);
   const [selected, setSelected] = useState<GiftItem | null>(null);
   const [domainState, setDomainState] = useState<DomainState | null>(null);
   const [domainLoading, setDomainLoading] = useState(false);
@@ -354,7 +359,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
   );
 
   const spin = useCallback(
-    (list: GiftItem[]) => {
+    (list: GiftItem[], targetIdx: number) => {
       const el = trackRef.current;
       if (!el || list.length === 0) {
         setPhase('stopped');
@@ -366,8 +371,8 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
       hapticImpact('light');
       scrollToRef(rouletteRef);
 
-      const targetIdx = Math.floor(Math.random() * list.length);
-      // Цель — во второй копии ленты, чтобы прокрутка всегда шла вперёд.
+      // Цель предрешена вводом (не рандом) — во второй копии ленты,
+      // чтобы прокрутка всегда шла вперёд.
       let target = (list.length * 2 + targetIdx) * ITEM_W - (el.clientWidth - CARD_W) / 2;
       const start = el.scrollLeft;
       while (target < start + el.clientWidth * 2) target += list.length * ITEM_W;
@@ -418,21 +423,38 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
         setPhase('ready');
         return;
       }
-      const candidates: GiftItem[] = GIFT_COLLECTIONS.filter((c) => c.slug === CLUB_COLLECTION_SLUG).map((c) => ({
-        slug: c.slug,
-        name: c.name,
+      const colName = GIFT_COLLECTIONS.find((c) => c.slug === CLUB_COLLECTION_SLUG)?.name ?? 'Resistance Dogs';
+      const target: GiftItem = {
+        slug: CLUB_COLLECTION_SLUG,
+        name: colName,
         num: n,
-        smallUrl: giftImageUrl(c.slug, n, 'small'),
-        largeUrl: giftImageUrl(c.slug, n, 'large'),
-        tmeUrl: giftTelegramUrl(c.slug, n),
+        smallUrl: giftImageUrl(CLUB_COLLECTION_SLUG, n, 'small'),
+        largeUrl: giftImageUrl(CLUB_COLLECTION_SLUG, n, 'large'),
+        tmeUrl: giftTelegramUrl(CLUB_COLLECTION_SLUG, n),
+      };
+      const targetExists = await probeImage(target.smallUrl);
+      if (!targetExists) {
+        setPhase('ready');
+        return;
+      }
+      // Визуал крутки: филлеры — REDO с другими (витринными) номерами,
+      // существование проверено. Остановка предрешена на введённом номере —
+      // без рандома, чтоб не было путаницы «домен N ↔ гифт M».
+      const fillers: GiftItem[] = SHOWCASE_NUMS.filter((x) => x !== n).map((x) => ({
+        slug: CLUB_COLLECTION_SLUG,
+        name: colName,
+        num: x,
+        smallUrl: giftImageUrl(CLUB_COLLECTION_SLUG, x, 'small'),
+        largeUrl: giftImageUrl(CLUB_COLLECTION_SLUG, x, 'large'),
+        tmeUrl: giftTelegramUrl(CLUB_COLLECTION_SLUG, x),
       }));
-      // Тиражи коллекций разные — существование номера фильтруем реальной
-      // загрузкой превью (404 → не показываем), словаря тиражей нет.
-      const exists = await Promise.all(candidates.map((c) => probeImage(c.smallUrl)));
-      const found = candidates.filter((_, i) => exists[i]);
-      setGifts(found);
+      const list = [...fillers.slice(0, 3), target, ...fillers.slice(3)];
+      const idx = Math.min(3, list.length - 1);
+      setGifts(list);
+      setSpinTargetIdx(idx);
       setPhase('ready');
-      if (found.length > 0) spin(found);
+      // rAF: лента должна отрендериться до старта спина (trackRef иначе null).
+      requestAnimationFrame(() => spin(list, idx));
     },
     [checkDomain, spin, stopSpinAnimation, resetReveal]
   );
@@ -445,9 +467,25 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const handleSubmit = () => {
-    if (!/^\d{1,4}$/.test(numberInput)) return;
-    loadNumber(parseInt(numberInput, 10));
+  // 10k Club: один шаг — «Крутить». Рулетка крутится «непонятно что
+  // выпадет», но остановка предрешена: номер привязанного 4н домена
+  // кошелька (проверка что он из 10k club — 1–4 цифры). Нет домена —
+  // подсказка заминтить свой номер (мотивация покупки).
+  const handleClubSpin = () => {
+    if (!wallet) {
+      showSnackbar(t('walletNotConnected') || 'Подключите кошелёк', 'error');
+      return;
+    }
+    const clubDomain = myDomains.find((d) => /^\d{1,4}\.ton$/.test(d.name));
+    if (!clubDomain) {
+      setNoClubDomain(true);
+      hapticNotification('error');
+      return;
+    }
+    setNoClubDomain(false);
+    const n = parseInt(clubDomain.name.split('.')[0], 10);
+    setNumberInput(String(n).padStart(4, '0'));
+    loadNumber(n);
   };
 
   const switchMode = (m: 'club' | 'holders' | 'free') => {
@@ -482,27 +520,35 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
       setPhase('ready');
       return;
     }
-    const item: GiftItem = {
-      slug: col.slug,
-      name: col.name,
+    // Рулетка крутит гифты с ТЕМ ЖЕ номером из разных коллекций (визуал),
+    // остановка предрешена на выбранной коллекции — номер всегда совпадает
+    // с введённым, путаницы нет. Существование фильтруем загрузкой превью.
+    const candidates: GiftItem[] = GIFT_COLLECTIONS.map((c) => ({
+      slug: c.slug,
+      name: c.name,
       num: n,
-      smallUrl: giftImageUrl(col.slug, n, 'small'),
-      largeUrl: giftImageUrl(col.slug, n, 'large'),
-      tmeUrl: giftTelegramUrl(col.slug, n),
-    };
-    const exists = await probeImage(item.smallUrl);
-    if (exists) {
-      setGifts([item]);
-      setSelected(item);
-      setPhase('stopped');
-      hapticNotification('success');
-      scrollToRef(selectedRef);
-    } else {
+      smallUrl: giftImageUrl(c.slug, n, 'small'),
+      largeUrl: giftImageUrl(c.slug, n, 'large'),
+      tmeUrl: giftTelegramUrl(c.slug, n),
+    }));
+    const exists = await Promise.all(candidates.map((c) => probeImage(c.smallUrl)));
+    const found = candidates.filter((_, i) => exists[i]);
+    const idx = found.findIndex((g) => g.slug === freeCollection);
+    if (idx < 0) {
       setPhase('ready');
+      return;
     }
+    setGifts(found);
+    setSpinTargetIdx(idx);
+    setPhase('ready');
+    // rAF: лента должна отрендериться до старта спина (trackRef иначе null).
+    requestAnimationFrame(() => spin(found, idx));
   };
 
   const handleSelect = (g: GiftItem) => {
+    // В 10k Club филлеры с чужими номерами не выбираются — остановка
+    // предрешена на введённом номере (без путаницы «домен N ↔ гифт M»).
+    if (mode === 'club' && num !== null && g.num !== num) return;
     stopSpinAnimation();
     setSelected(g);
     setPhase('stopped');
@@ -758,8 +804,8 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
       >
         {([
           { id: 'club' as const, icon: '🎰', label: '10k Club' },
-          { id: 'holders' as const, icon: '🏆', label: 'TOP HOLDERS' },
           { id: 'free' as const, icon: '🎨', label: t('giftsModeFree') || 'Свободный' },
+          { id: 'holders' as const, icon: '🏆', label: 'TOP HOLDERS' },
         ]).map((m) => {
           const active = mode === m.id;
           return (
@@ -779,6 +825,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
                 py: 1.25,
                 px: 1,
                 cursor: 'pointer',
+                opacity: m.id === 'holders' ? 0.75 : 1,
                 background: active ? colors.accentGradient : 'transparent',
                 boxShadow: active ? `0 4px 16px ${colors.shadow}` : 'none',
                 transform: active ? 'scale(1.02)' : 'scale(1)',
@@ -824,8 +871,8 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
             </select>
             <SelectChevron color={freeCollection ? colors.textSecondary : colors.accent} />
           </Box>
-          <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
-            <Box sx={{ flex: 1, borderRadius: '12px', ...neonPulseSx(!!freeCollection && !numberInput, colors) }}>
+          <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 1.5 }}>
+            <Box sx={{ width: '100%', maxWidth: 220, borderRadius: '14px', ...neonPulseSx(!!freeCollection && !numberInput, colors) }}>
               <Input
                 placeholder={t('giftsNumberPlaceholder') || 'Номер 0000–9999'}
                 value={numberInput}
@@ -834,7 +881,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') handleFreeSubmit();
                 }}
-                style={{ ...inputStyle, border: 'none', marginBottom: 0 }}
+                style={{ ...inputStyle, border: 'none', marginBottom: 0, fontSize: '22px', fontFamily: 'monospace', fontWeight: 700, textAlign: 'center', letterSpacing: '3px', padding: '14px 16px' }}
               />
             </Box>
             {/* Кнопка-лупа вместо текста «Показать» (фидбек 2026-12-11:
@@ -880,28 +927,38 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
       <Box style={{ ...cardStyle, display: mode === 'club' ? 'block' : 'none' }}>
         <Typography sx={{ fontSize: '13px', color: colors.textSecondary, mb: 1.5, lineHeight: 1.5 }}>
           {t('giftsIntro') ||
-            'Введите номер — рулетка покажет ResistanceDog с этим номером. Кликните карточку: создастся новый функциональный NFT — картинка гифта + возможности DNS-записей вашего домена (если вы им владеете).'}
+            'Один шаг: нажмите «Крутить» — рулетка остановится на REDO с номером вашего 4-значного домена.'}
         </Typography>
-        <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
-          <Box sx={{ flex: 1, borderRadius: '12px', ...neonPulseSx(!numberInput && !spinning && phase !== 'loading', colors) }}>
-            <Input
-              placeholder={t('giftsNumberPlaceholder') || 'Номер 0000–9999'}
-              value={numberInput}
-              inputMode="numeric"
-              onChange={(e) => setNumberInput(e.target.value.replace(/\D/g, '').slice(0, 4))}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') handleSubmit();
-              }}
-              style={{ ...inputStyle, border: 'none', marginBottom: 0 }}
-            />
-          </Box>
+        {/* Один шаг без инпута (решение 2026-12-11): смысл рулетки —
+            интрига «что выпадет», а по итогу выпадает номер привязанного
+            домена. Инпут остаётся только в «Свободном» режиме. */}
+        <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 1.5 }}>
           <Button
-            sx={buttonSx}
-            onClick={handleSubmit}
-            disabled={phase === 'loading' || spinning || !/^\d{1,4}$/.test(numberInput)}
+            sx={{ ...buttonSx, px: 4, py: 1.25, fontSize: '15px', minWidth: 180 }}
+            onClick={handleClubSpin}
+            disabled={phase === 'loading' || spinning}
           >
             {phase === 'loading' ? '...' : t('giftsSpin') || 'Крутить'}
           </Button>
+          {noClubDomain && (
+            <Alert severity="info" sx={{ fontSize: '12px', width: '100%' }}>
+              <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+                <span>
+                  {t('giftsNoClubDomain') ||
+                    'У вас нет 4-значного домена. Чтобы крутить 10k Club, заминтите свой номер — рулетка остановится на нём.'}
+                </span>
+                <Button
+                  size="small"
+                  href={`https://webdom.market/mint${WEBDOM_REFERRAL_CODE ? `?r=${encodeURIComponent(WEBDOM_REFERRAL_CODE)}` : ''}`}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  sx={{ ...buttonSx, alignSelf: 'flex-start', fontSize: '12px' }}
+                >
+                  {t('giftsMintDomainWebdom') || 'Заминтить домен на webdom'} ↗
+                </Button>
+              </Box>
+            </Alert>
+          )}
         </Box>
       </Box>
 
@@ -986,7 +1043,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
         </Alert>
       )}
 
-      {gifts.length > 0 && mode === 'club' && (
+      {gifts.length > 0 && (mode === 'club' || mode === 'free') && (
         <Box ref={rouletteRef} style={{ ...cardStyle, padding: '12px 0' }}>
           {/* Указатель рулетки — по центру, карточка под ним после остановки */}
           <Box sx={{ textAlign: 'center', color: colors.accent, fontSize: '16px', lineHeight: 1, mb: 0.5 }}>
@@ -1016,7 +1073,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
                       width: CARD_W,
                       flexShrink: 0,
                       scrollSnapAlign: 'center',
-                      cursor: 'pointer',
+                      cursor: mode === 'club' && num !== null && g.num !== num ? 'default' : 'pointer',
                       borderRadius: '12px',
                       border: `2px solid ${isSelected ? colors.accent : colors.border}`,
                       boxShadow: isSelected ? `0 0 12px ${colors.shadow}` : 'none',
@@ -1052,7 +1109,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
           </Box>
           {phase === 'stopped' && (
             <Box sx={{ textAlign: 'center', mt: 1 }}>
-              <Button size="small" sx={{ ...buttonSx, fontSize: '12px' }} onClick={() => spin(gifts)}>
+              <Button size="small" sx={{ ...buttonSx, fontSize: '12px' }} onClick={() => spin(gifts, spinTargetIdx)}>
                 {t('giftsSpinAgain') || 'Крутить ещё'}
               </Button>
             </Box>
