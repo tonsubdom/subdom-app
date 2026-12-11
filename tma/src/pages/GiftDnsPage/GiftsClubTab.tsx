@@ -1,7 +1,10 @@
-// tma/src/pages/AvatarSecretPage/GiftsClubTab.tsx
+// tma/src/pages/GiftDnsPage/GiftsClubTab.tsx
 //
-// Вкладка «Gifts 10k Club» блокчейн-профиля (концепт «Гифто-домен»,
-// Obsidian Projects/subdom/Гифто-домен (концепт).md, итерация 1).
+// Содержимое самостоятельной страницы «Gift+DNS» (/gift-dns, обёртка
+// GiftDnsPage.tsx; концепт «Гифто-домен», Obsidian
+// Projects/subdom/Гифто-домен (концепт).md, итерация 1). Страница начинается
+// сразу с заголовка GIFT + DNS — без шапки блокчейн-профиля (решение
+// Виктора 2026-12-11, вкладочное разделение убрано как лишнее).
 // Нарратив — рулетка «перевода подарка в лимитированный»: юзер вводит
 // номер 0000–9999, горизонтальный барабан с разгоном/торможением по
 // Безье показывает все существующие гифты этого номера по коллекциям,
@@ -9,7 +12,7 @@
 // существующий dns_text picture-флоу (ownerMetaService). Домен номера
 // свободен → ссылка на минт webdom с реферальным параметром; занят →
 // показываем владельца. Проверка владения перед записью — fail-closed,
-// как в родительской AvatarSecretPage.
+// как в AvatarSecretPage.
 
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { Input } from '@telegram-apps/telegram-ui';
@@ -150,8 +153,8 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
   };
 
   // Свои домены для вливания аватара, если домен номера занят не юзером —
-  // тот же фильтр по creator_address/owner_address, что в родительской
-  // странице (tutorialUserDomains) и ProfileWidget.getUserZones.
+  // тот же фильтр по creator_address/owner_address, что в AvatarSecretPage
+  // (tutorialUserDomains) и ProfileWidget.getUserZones.
   const myDomains = useMemo(() => {
     const myAddress = wallet?.account?.address;
     if (!myAddress) return [];
@@ -177,7 +180,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
 
   // Статус домена номера: свободен (не найден резолвером) / мой / чужой.
   // Резолв — существующий resolveDomainNftAddress (с ретраем на 429),
-  // владельца дотягиваем через getNftOwnerAddress, как в родительской странице.
+  // владельца дотягиваем через getNftOwnerAddress, как в AvatarSecretPage.
   const checkDomain = useCallback(
     async (n: number) => {
       setDomainLoading(true);
@@ -475,7 +478,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
       {/* Шапка блока (уточнение Виктора 2026-12-11): название GIFT + DNS,
           ниже — возможности NFT аккуратным списком, не сплошным текстом,
           ещё ниже — рулетка визуалом в центре. Стиль заголовка — как у
-          родительской страницы (monospace + accent + свечение). */}
+          страницы блокчейн-профиля (monospace + accent + свечение). */}
       <Box sx={{ textAlign: 'center', mb: 1.5 }}>
         <Typography
           sx={{

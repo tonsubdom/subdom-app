@@ -34,6 +34,7 @@ import { AuctionPage } from '@/pages/AddSubdomainPage/AddSubdomainPage';
 import { CreateCollectionPage } from '@/pages/CreateCollectionPage/CreateCollectionPage';
 import MarketPage from '@/pages/MarketPage/MarketPage';
 import AvatarSecretPage from '@/pages/AvatarSecretPage/AvatarSecretPage';
+import GiftDnsPage from '@/pages/GiftDnsPage/GiftDnsPage';
 import CreateTorrentPage from '@/pages/CreateTorrentPage/CreateTorrentPage';
 import FaqPage from '@/pages/FaqPage/FaqPage';
 import HallOfShamePage from '@/pages/HallOfShamePage/HallOfShamePage';
@@ -65,8 +66,8 @@ const ProtectedManageDomainPage = () => (
   </ProtectedRoute>
 );
 
-// Market, Блокчейн-Профиль, "Добавить субдомен" и "Создать торрент"
-// сознательно БЕЗ ProtectedRoute — все четыре read-only без кошелька
+// Market, Блокчейн-Профиль, Gift+DNS, "Добавить субдомен" и "Создать торрент"
+// сознательно БЕЗ ProtectedRoute — все пять read-only без кошелька
 // (Market: список + переход на Getgems; AvatarSecretPage: резолв домена и
 // чтение DNS-текст-записей; AuctionPage/CreateTorrentPage: просмотр зон,
 // активных аукционов, проверка итема, скачивание торрента — сам гейт на
@@ -111,6 +112,14 @@ export const routes: RouteType[] = [
     path: '/avatar-secret',
     Component: AvatarSecretPage,
     title: 'Блокчейн-Профиль'
+  },
+  {
+    // Самостоятельная страница «Gift+DNS» (не вкладка профиля — решение
+    // Виктора 2026-12-11): начинается сразу с заголовка GIFT + DNS.
+    // Диплинк /gift-dns?num=<номер> сразу загружает номер в рулетку.
+    path: '/gift-dns',
+    Component: GiftDnsPage,
+    title: 'Gift+DNS'
   },
   {
     path: '/create-torrent',

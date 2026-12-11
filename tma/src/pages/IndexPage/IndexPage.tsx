@@ -620,9 +620,9 @@ export const IndexPage: React.FC = () => {
       ),
       cornerIcon: "search",
       actionText: t('open'),
-      // ?tab=gifts — AvatarSecretPage сразу открывает вкладку Gifts без
-      // номера; диплинк с номером — ?gifts=<N> (см. GiftsClubTab).
-      to: "/avatar-secret?tab=gifts",
+      // Самостоятельная страница Gift+DNS (не вкладка блокчейн-профиля —
+      // решение Виктора 2026-12-11); диплинк с номером — /gift-dns?num=<N>.
+      to: "/gift-dns",
       exemptFromWalletGate: true,
     }
   ];
