@@ -39,6 +39,8 @@ import {
   fetchAllOwnerDnsText,
   ResolvedDomain,
 } from '@/services/ownerMetaService';
+import { hapticSelection } from '@/utils/haptics';
+import GiftsClubTab from './GiftsClubTab';
 
 // Простое покрытие газа на одно change_dns_record сообщение — та же величина,
 // что используется в проекте для других одиночных внутренних сообщений
@@ -101,6 +103,13 @@ export const AvatarSecretPage: React.FC = () => {
   const isTestnet = wallet?.account?.chain === '-3';
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  // Вкладки блокчейн-профиля: «Профиль» (существующая форма) и «Gifts 10k Club»
+  // (рулетка гифтов, концепт «Гифто-домен»). Диплинк ?gifts=<номер> сразу
+  // открывает вкладку Gifts с загруженным номером. Форма профиля остаётся
+  // смонтированной (display:none) — введённый домен не теряется при переключении.
+  const [activeTab, setActiveTab] = useState<'profile' | 'gifts'>(
+    searchParams.get('gifts') || searchParams.get('tab') === 'gifts' ? 'gifts' : 'profile'
+  );
   const tutorial = useTutorial();
   const { proxyCollections, sbtCollections } = useBlockchainItems();
 
@@ -586,7 +595,47 @@ export const AvatarSecretPage: React.FC = () => {
         </Typography>
       </Box>
 
-      <Box sx={{ maxWidth: 425, mx: 'auto', px: 2, pt: 1, pb: '180px' }}>
+      <Box sx={{ maxWidth: 425, mx: 'auto', px: 2, pt: 1, display: 'flex', gap: 1, justifyContent: 'center' }}>
+        {(['profile', 'gifts'] as const).map((tab) => {
+          const active = activeTab === tab;
+          return (
+            <Box
+              key={tab}
+              component="button"
+              onClick={() => {
+                setActiveTab(tab);
+                hapticSelection();
+              }}
+              sx={{
+                border: `1px solid ${active ? 'transparent' : colors.border}`,
+                borderRadius: '25px',
+                px: 2.5,
+                py: 0.75,
+                fontSize: '13px',
+                fontWeight: 700,
+                cursor: 'pointer',
+                background: active ? colors.accentGradient : colors.cardBg,
+                color: active ? (isDark ? '#000000' : '#FFFFFF') : colors.textSecondary,
+                boxShadow: active ? `0 2px 10px ${colors.shadow}` : 'none',
+                transition: 'background 0.2s, color 0.2s',
+              }}
+            >
+              {tab === 'profile' ? t('giftsProfileTab') || 'Профиль' : 'Gift+DNS'}
+            </Box>
+          );
+        })}
+      </Box>
+
+      {activeTab === 'gifts' && (
+        <GiftsClubTab
+          isTestnet={isTestnet}
+          isDark={isDark}
+          colors={colors}
+          initialNumber={searchParams.get('gifts')}
+        />
+      )}
+
+      <Box sx={{ maxWidth: 425, mx: 'auto', px: 2, pt: 1, pb: '180px', display: activeTab === 'profile' ? 'block' : 'none' }}>
         <Box style={cardStyle}>
           <Typography variant="body2" sx={{ mb: 1, color: colors.textSecondary, fontFamily: 'monospace' }}>
             {t('avatarEnterDomain') || 'Домен (.ton) / Субдомен / Юзернейм (.t.me)'}
@@ -908,7 +957,7 @@ export const AvatarSecretPage: React.FC = () => {
       {/* Блок 1 обучалки: первый шаг тура — спрашиваем "есть ли домен" сразу,
           до заполнения аватарки (которая теперь в блоке 4) — оверлей внизу
           экрана, не завязан на скролл формы выше. */}
-      {tutorial.active && !tutorial.isStepDone('domain_answered') && (
+      {activeTab === 'profile' && tutorial.active && !tutorial.isStepDone('domain_answered') && (
         <Box sx={{ position: 'fixed', left: 0, right: 0, bottom: '80px', display: 'flex', justifyContent: 'center', zIndex: 1002, px: 2 }}>
           {tutorialDomainAnswer === null && (
             <TutorialTooltip

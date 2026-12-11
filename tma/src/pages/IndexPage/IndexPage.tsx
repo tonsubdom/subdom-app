@@ -597,6 +597,33 @@ export const IndexPage: React.FC = () => {
       actionText: t('open'),
       to: "/market",
       exemptFromWalletGate: true,
+    },
+    {
+      // «Гифто-домен», итерация 1: пока В НИЗУ списка (решение Виктора
+      // 2026-12-11). Когда блок доделаем — перенести ВЫШЕ карточки
+      // «Создать зону» (addSubdomZone) и добавить лейбл «new» (новинка).
+      // Название в стиле остальных карточек: «Создать …» + краткое описание
+      // продукта и возможностей (уточнение Виктора 2026-12-11).
+      title: t('giftsCreateCardTitle') || 'Создать Gift+DNS',
+      description: t('giftsClubCardSubtitle') || 'Гифт-паспорт с возможностями домена: аватар из подарка, профиль, перевод, сайт, торрент — всё в одном NFT',
+      icon: (
+        <IconWrapper bgColor={isDark ? "#374151" : "#DBEAFE"} isDark={isDark}>
+          {/* Подарочная коробка (Feather "gift") — визуальный якорь гифт-нарратива */}
+          <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke={isDark ? "#FFD700" : "#3B82F6"} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <polyline points="20 12 20 22 4 22 4 12" />
+            <rect x="2" y="7" width="20" height="5" />
+            <line x1="12" y1="22" x2="12" y2="7" />
+            <path d="M12 7H7.5a2.5 2.5 0 0 1 0-5C11 2 12 7 12 7z" />
+            <path d="M12 7h4.5a2.5 2.5 0 0 0 0-5C13 2 12 7 12 7z" />
+          </svg>
+        </IconWrapper>
+      ),
+      cornerIcon: "search",
+      actionText: t('open'),
+      // ?tab=gifts — AvatarSecretPage сразу открывает вкладку Gifts без
+      // номера; диплинк с номером — ?gifts=<N> (см. GiftsClubTab).
+      to: "/avatar-secret?tab=gifts",
+      exemptFromWalletGate: true,
     }
   ];
 
