@@ -15,6 +15,7 @@
 // как в AvatarSecretPage.
 
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import Lottie from 'lottie-react';
 import { Input } from '@telegram-apps/telegram-ui';
 import Button from '@mui/material/Button';
 import Alert from '@mui/material/Alert';
@@ -31,7 +32,7 @@ import { track } from '@/utils/analytics';
 import { hapticImpact, hapticNotification, hapticSelection } from '@/utils/haptics';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { useTonWallet, useTonConnectUI } from '@tonconnect/ui-react';
-import { buildOwnerPicturePayload, resolveDomainNftAddress } from '@/services/ownerMetaService';
+import { buildOwnerDnsTextPayloads, buildOwnerPicturePayload, resolveDomainNftAddress } from '@/services/ownerMetaService';
 import { GIFT_COLLECTIONS, giftImageUrl, giftTelegramUrl } from '@/data/giftCollections';
 
 // То же покрытие газа, что в AvatarSecretPage.handleSave (одно внутреннее
@@ -46,6 +47,22 @@ const PROBE_TIMEOUT_MS = 10000;
 // Барабан рендерит список несколько раз подряд, чтобы прокрутка всегда
 // шла вперёд с видимым разгоном, а не дёргалась на короткой ленте.
 const TRACK_REPEAT = 4;
+
+// Режим «10k Club» — ТОЛЬКО ResistanceDog (решение Виктора 2026-12-11):
+// движущая сила — дефицит REDO (~500 GRAM в официальной коллекции) против
+// ~100 GRAM за 4-значный домен, дающий доступ к той же картинке в новом
+// функциональном NFT. Все остальные коллекции — в «Свободном» режиме.
+const CLUB_COLLECTION_SLUG = 'resistancedog';
+
+// Витрина (уточнение Виктора 2026-12-11): до ввода номера — медленно
+// зацикленная лента REDO с «красивыми» номерами, чтоб визуально было
+// понятно, что произойдёт при крутке. 0911 = 911 (ведущий ноль в подписи).
+const SHOWCASE_NUMS = [7777, 8080, 5353, 2022, 1011, 7707, 911];
+
+// Очередь «впечатывания» авто-значений при «Создать НФТ»: по одному шагу
+// с задержкой 1.5с (азарт лотереи, значения открываются поочерёдно).
+const REVEAL_STEP_MS = 1500;
+const REVEAL_FIRST_MS = 800;
 
 // Реферальный код webdom (заводится Виктором на webdom.market/referrals).
 // Пока пуст — ссылка работает без рефералки; код подставляется через env,
@@ -101,6 +118,56 @@ const scrollToRef = (ref: { current: HTMLDivElement | null }) => {
   });
 };
 
+// Хедер (уточнение Виктора 2026-12-11): вместо стокового 🎁 — маленькая
+// Lottie самого дорогого REDO на чёрном (#15367 — 7999 GRAM, топ листингов
+// Fragment по цене; модель Ghost Rider 1.3%, фон Black 2.6%, символ Burger
+// 0.5%), после DNS — анимированный #1991 как символ DNS-записей в сети.
+// Рендер — тот же паттерн, что у карточки «Каталог» IndexPage (lottie-react
+// + кэш на модуле). Фолбэк при ошибке загрузки — статичная картинка.
+const HEADER_REDO_LOTTIE_URL = 'https://nft.fragment.com/gift/resistancedog-15367.lottie.json';
+const HEADER_DNS_LOTTIE_URL = 'https://nft.fragment.com/gift/resistancedog-1991.lottie.json';
+const headerLottieCache: Record<string, object> = {};
+const headerLottiePromises: Record<string, Promise<object>> = {};
+
+function loadHeaderLottie(url: string): Promise<object> {
+  if (headerLottieCache[url]) return Promise.resolve(headerLottieCache[url]);
+  if (!headerLottiePromises[url]) {
+    headerLottiePromises[url] = fetch(url)
+      .then((res) => res.json())
+      .then((data) => {
+        headerLottieCache[url] = data;
+        return data;
+      });
+  }
+  return headerLottiePromises[url];
+}
+
+const HeaderLottie: React.FC<{ url: string; fallbackSrc: string; size: number }> = ({ url, fallbackSrc, size }) => {
+  const [animationData, setAnimationData] = useState<object | null>(headerLottieCache[url] ?? null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    if (animationData) return;
+    let cancelled = false;
+    loadHeaderLottie(url)
+      .then((data) => {
+        if (!cancelled) setAnimationData(data);
+      })
+      .catch(() => {
+        if (!cancelled) setFailed(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [url, animationData]);
+
+  if (failed) {
+    return <img src={fallbackSrc} alt="" style={{ width: size, height: size, objectFit: 'cover', borderRadius: 6 }} />;
+  }
+  if (!animationData) return <Box sx={{ width: size, height: size }} />;
+  return <Lottie animationData={animationData} loop style={{ width: size, height: size }} />;
+};
+
 const probeImage = (url: string): Promise<boolean> =>
   new Promise((resolve) => {
     const img = new Image();
@@ -140,12 +207,18 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
   const [domainLoading, setDomainLoading] = useState(false);
   const [targetDomain, setTargetDomain] = useState<{ name: string; address: string } | null>(null);
   const [saving, setSaving] = useState(false);
+  // «Печать» авто-значений финальной карточки: revealStep — сколько строк
+  // уже открыто (0–4), revealing — идёт очередь, mintRevealed — всё открыто.
+  const [revealStep, setRevealStep] = useState(0);
+  const [revealing, setRevealing] = useState(false);
+  const [mintRevealed, setMintRevealed] = useState(false);
   const [snackbar, setSnackbar] = useState<React.ReactElement | null>(null);
 
   const trackRef = useRef<HTMLDivElement>(null);
   const rouletteRef = useRef<HTMLDivElement>(null);
   const selectedRef = useRef<HTMLDivElement>(null);
   const spinRafRef = useRef<number | null>(null);
+  const revealTimerRef = useRef<number | null>(null);
   const lastTickIdxRef = useRef<number>(-1);
 
   const showSnackbar = (message: string, type: 'success' | 'error' = 'success') => {
@@ -176,7 +249,23 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
     }
   }, []);
 
-  useEffect(() => stopSpinAnimation, [stopSpinAnimation]);
+  const resetReveal = useCallback(() => {
+    if (revealTimerRef.current !== null) {
+      clearTimeout(revealTimerRef.current);
+      revealTimerRef.current = null;
+    }
+    setRevealStep(0);
+    setRevealing(false);
+    setMintRevealed(false);
+  }, []);
+
+  useEffect(
+    () => () => {
+      stopSpinAnimation();
+      if (revealTimerRef.current !== null) clearTimeout(revealTimerRef.current);
+    },
+    [stopSpinAnimation]
+  );
 
   // Статус домена номера: свободен (не найден резолвером) / мой / чужой.
   // Резолв — существующий resolveDomainNftAddress (с ретраем на 429),
@@ -271,6 +360,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
       setNum(n);
       setSelected(null);
       setTargetDomain(null);
+      resetReveal();
       setPhase('loading');
       setGifts([]);
       track('gifts_number_submitted', { num: n });
@@ -282,7 +372,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
         setPhase('ready');
         return;
       }
-      const candidates: GiftItem[] = GIFT_COLLECTIONS.map((c) => ({
+      const candidates: GiftItem[] = GIFT_COLLECTIONS.filter((c) => c.slug === CLUB_COLLECTION_SLUG).map((c) => ({
         slug: c.slug,
         name: c.name,
         num: n,
@@ -298,7 +388,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
       setPhase('ready');
       if (found.length > 0) spin(found);
     },
-    [checkDomain, spin, stopSpinAnimation]
+    [checkDomain, spin, stopSpinAnimation, resetReveal]
   );
 
   // Приход по диплинку с номером (?gifts=7707) — сразу загружаем.
@@ -322,6 +412,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
     setGifts([]);
     setPhase('idle');
     setDomainState(null);
+    resetReveal();
     hapticSelection();
   };
 
@@ -336,6 +427,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
     setSelected(null);
     setTargetDomain(null);
     setDomainState(null);
+    resetReveal();
     setPhase('loading');
     setGifts([]);
     track('gifts_free_submitted', { num: n, slug: freeCollection });
@@ -368,6 +460,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
     stopSpinAnimation();
     setSelected(g);
     setPhase('stopped');
+    resetReveal();
     hapticSelection();
     scrollToRef(selectedRef);
   };
@@ -406,12 +499,29 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
         showSnackbar(t('giftsNotOwner') || 'Редактировать может только владелец домена', 'error');
         return;
       }
-      const payload = await buildOwnerPicturePayload(selected.largeUrl);
+      // До чеканки NFT нативно готовим блокчейн-профиль под капотом
+      // (уточнение Виктора 2026-12-11): picture = ссылка картинки гифта,
+      // title = название NFT, category = NFT, description = «Паспорт этого
+      // домена находится по ссылке» → ведёт на subdom. 3 text + 1 picture =
+      // ровно 4 сообщения — лимит v3/v4-кошелька (см. AvatarSecretPage).
+      const passportUrl = `${window.location.origin}/gift-dns?num=${selected.num}`;
+      const nftTitle = `${selected.name} #${selected.num}`;
+      const nftDescription = `${t('giftsPassportDesc') || 'Паспорт этого домена находится по ссылке'}: ${passportUrl}`;
+      const textPayloads = await buildOwnerDnsTextPayloads({
+        title: nftTitle,
+        description: nftDescription,
+        category: 'NFT',
+      });
+      const picturePayload = await buildOwnerPicturePayload(selected.largeUrl);
       const result = await TransactionService.sendTransaction(
         tonConnectUI,
         {
           validUntil: Math.floor(Date.now() / 1000) + 300,
-          messages: [{ address: target.address, amount: MESSAGE_AMOUNT_NANO, payload }],
+          messages: [...textPayloads, picturePayload].map((payload) => ({
+            address: target.address,
+            amount: MESSAGE_AMOUNT_NANO,
+            payload,
+          })),
         },
         {
           network: isTestnet ? 'testnet' : 'mainnet',
@@ -426,6 +536,9 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
       apiService.setNetwork(isTestnet);
       apiService.notifyContentUpdated(target.name, target.address, wallet.account.address, {
         pictureUrl: selected.largeUrl,
+        title: nftTitle,
+        description: nftDescription,
+        category: 'NFT',
       });
       track('gifts_avatar_set', { num: selected.num, slug: selected.slug });
       showSnackbar(t('giftsSaved') || 'Аватар сохранён ончейн', 'success');
@@ -434,6 +547,67 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
     } finally {
       setSaving(false);
     }
+  };
+
+  // Гейт 10k Club (решение Виктора 2026-12-11): минт/запись возможны, только
+  // если кошелёк TonConnect владеет доменом номера (ончейн-проверка владельца
+  // в checkDomain — совпадение адреса с привязанным доменом из инпута).
+  // Проверки владения самим REDO-гифтом СОЗНАТЕЛЬНО НЕТ: чужой редо можно —
+  // иначе отпадает мотивация покупать оставшиеся 4н домены 10k Club.
+  const clubGatePassed = mode !== 'club' || domainState?.status === 'mine';
+
+  // Авто-значения «печати» финальной карточки: заполняются по формуле из
+  // выбранного гифта и домена. Торрент в итерации 1 не читается из DNS —
+  // честно «не привязан», привязка bagID появится с минтером.
+  const mintValues = [
+    {
+      key: 'profile',
+      label: t('giftsStepProfile') || 'Профиль',
+      value: targetDomain ? `${window.location.origin}/avatar-secret?address=${targetDomain.address}` : '',
+    },
+    {
+      key: 'transfer',
+      label: t('giftsStepTransfer') || 'Перевод',
+      value: wallet?.account?.address ? `https://my.tt/transfer/${wallet.account.address}` : '',
+    },
+    {
+      key: 'site',
+      label: t('giftsStepSite') || 'Сайт',
+      value: targetDomain ? `tonsite://${targetDomain.name}` : '',
+    },
+    {
+      key: 'torrent',
+      label: t('giftsStepTorrent') || 'Торрент',
+      value: t('giftsTorrentUnbound') || 'не привязан',
+    },
+  ];
+
+  const canMint = !!selected && !!targetDomain && clubGatePassed && !revealing && !mintRevealed;
+
+  // «Создать НФТ»: поочерёдная печать значений поверх ??? (очередь 1.5с).
+  // Сам минт NFT откроется в раунде 1 (контракт ещё не создан) — после
+  // печати честно показываем «скоро»; реальное действие сейчас — «Влить в аватар».
+  const handleMintPreview = () => {
+    if (!canMint) return;
+    setRevealing(true);
+    hapticImpact('medium');
+    scrollToRef(selectedRef);
+    let step = 0;
+    const tick = () => {
+      step += 1;
+      setRevealStep(step);
+      hapticSelection();
+      if (step < mintValues.length) {
+        revealTimerRef.current = window.setTimeout(tick, REVEAL_STEP_MS);
+      } else {
+        revealTimerRef.current = null;
+        setRevealing(false);
+        setMintRevealed(true);
+        hapticNotification('success');
+        track('gifts_mint_preview_revealed', { num: selected?.num });
+      }
+    };
+    revealTimerRef.current = window.setTimeout(tick, REVEAL_FIRST_MS);
   };
 
   const inputStyle: React.CSSProperties = {
@@ -469,6 +643,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
   const canSave =
     !!selected &&
     !saving &&
+    clubGatePassed &&
     (domainState?.status === 'mine' || !!targetDomain);
 
   return (
@@ -479,7 +654,10 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
           ниже — возможности NFT аккуратным списком, не сплошным текстом,
           ещё ниже — рулетка визуалом в центре. Стиль заголовка — как у
           страницы блокчейн-профиля (monospace + accent + свечение). */}
-      <Box sx={{ textAlign: 'center', mb: 1.5 }}>
+      <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 1.25, mb: 1.5 }}>
+        <Box sx={{ background: '#000000', borderRadius: '10px', p: '3px', display: 'flex', border: `1px solid ${colors.border}` }}>
+          <HeaderLottie url={HEADER_REDO_LOTTIE_URL} fallbackSrc={giftImageUrl('resistancedog', 15367, 'small')} size={30} />
+        </Box>
         <Typography
           sx={{
             fontFamily: 'monospace',
@@ -490,13 +668,17 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
             textShadow: `0 0 12px ${colors.shadow}`,
           }}
         >
-          🎁 GIFT + DNS
+          GIFT + DNS
         </Typography>
+        <Box sx={{ background: '#000000', borderRadius: '10px', p: '3px', display: 'flex', border: `1px solid ${colors.border}` }}>
+          <HeaderLottie url={HEADER_DNS_LOTTIE_URL} fallbackSrc={giftImageUrl('resistancedog', 1991, 'small')} size={30} />
+        </Box>
       </Box>
 
       <Box style={{ ...cardStyle, padding: '12px 16px' }}>
         {[
-          { icon: '🖼️', text: t('giftsFeatureAvatar') || 'Аватар из подарка — влей картинку гифта в аватар домена' },
+          { icon: '🖼️', text: t('giftsFeatureAvatar') || 'Аватар NFT — новый NFT берёт картинку гифта' },
+          { icon: '✈️', text: t('giftsFeatureTelegram') || 'Telegram-профиль — редирект на ваш Telegram-аккаунт' },
           { icon: '🪪', text: t('giftsFeatureProfile') || 'Блокчейн-профиль — имя, описание, категория ончейн' },
           { icon: '💸', text: t('giftsFeatureTransfer') || 'Перевод — диплинк в кошелёк с забитым адресатом' },
           { icon: '🌐', text: t('giftsFeatureSite') || 'Сайт — tonsite на твоём домене' },
@@ -516,7 +698,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
         <Box style={cardStyle}>
           <Typography sx={{ fontSize: '13px', color: colors.textSecondary, mb: 1.5, lineHeight: 1.5 }}>
             {t('giftsFreeIntro') ||
-              'Выберите коллекцию гифтов и номер — картинка подарка вольётся в аватар вашего домена.'}
+              'Выберите коллекцию гифтов и номер — создастся новый функциональный NFT: картинка подарка + возможности DNS-записей вашего домена (если вы им владеете).'}
           </Typography>
           <select
             value={freeCollection}
@@ -555,7 +737,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
       <Box style={{ ...cardStyle, display: mode === 'club' ? 'block' : 'none' }}>
         <Typography sx={{ fontSize: '13px', color: colors.textSecondary, mb: 1.5, lineHeight: 1.5 }}>
           {t('giftsIntro') ||
-            'Введите номер гифта — рулетка покажет все подарки с этим номером по всем коллекциям. Кликните карточку, чтобы влить картинку в аватар вашего домена.'}
+            'Введите номер — рулетка покажет ResistanceDog с этим номером. Кликните карточку: создастся новый функциональный NFT — картинка гифта + возможности DNS-записей вашего домена (если вы им владеете).'}
         </Typography>
         <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
           <Input
@@ -617,6 +799,66 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
             {t('giftsHoldersSoon') ||
               'Коллекция маскотов TOP HOLDERS — скоро. Минт откроется в раунде 1 запуска, только для владельцев доменов из whitelist.'}
           </Alert>
+        </Box>
+      )}
+
+      {/* Витрина: idle-состояние режима 10k Club — бесконечная медленная
+          лента (2 копии списка, translateX -50%, marginRight вместо gap —
+          бесшовный цикл). Клик по карточке сразу крутит этот номер. */}
+      {mode === 'club' && phase === 'idle' && (
+        <Box style={{ ...cardStyle, padding: '12px 0' }}>
+          <Box sx={{ textAlign: 'center', color: colors.accent, fontSize: '16px', lineHeight: 1, mb: 0.5 }}>
+            ▼
+          </Box>
+          <Box sx={{ overflow: 'hidden', pb: 1 }}>
+            <Box
+              sx={{
+                display: 'flex',
+                width: 'max-content',
+                '@keyframes giftMarquee': {
+                  '0%': { transform: 'translateX(0)' },
+                  '100%': { transform: 'translateX(-50%)' },
+                },
+                animation: 'giftMarquee 36s linear infinite',
+                '@media (prefers-reduced-motion: reduce)': { animation: 'none' },
+              }}
+            >
+              {[...SHOWCASE_NUMS, ...SHOWCASE_NUMS].map((n, i) => (
+                <Box
+                  key={`${n}-${i}`}
+                  onClick={() => {
+                    setNumberInput(String(n).padStart(4, '0'));
+                    loadNumber(n);
+                  }}
+                  sx={{
+                    width: CARD_W,
+                    flexShrink: 0,
+                    marginRight: `${CARD_GAP}px`,
+                    cursor: 'pointer',
+                    borderRadius: '12px',
+                    border: `2px solid ${colors.border}`,
+                    background: isDark ? '#0D0D0D' : '#FFFFFF',
+                    overflow: 'hidden',
+                    '&:hover': { borderColor: colors.accent, boxShadow: `0 0 12px ${colors.shadow}` },
+                    transition: 'border-color 0.2s, box-shadow 0.2s',
+                  }}
+                >
+                  <img
+                    src={giftImageUrl(CLUB_COLLECTION_SLUG, n, 'small')}
+                    alt={`ResistanceDog #${n}`}
+                    style={{ width: '100%', height: CARD_W, objectFit: 'cover', display: 'block' }}
+                    draggable={false}
+                  />
+                  <Typography sx={{ fontSize: '11px', color: colors.textSecondary, textAlign: 'center', py: 0.5, fontFamily: 'monospace' }}>
+                    #{String(n).padStart(4, '0')}
+                  </Typography>
+                </Box>
+              ))}
+            </Box>
+          </Box>
+          <Typography sx={{ fontSize: '10px', color: colors.textSecondary, textAlign: 'center', px: 2 }}>
+            {t('giftsShowcaseHint') || 'Витрина: так будет крутиться рулетка — введите номер или нажмите на карточку'}
+          </Typography>
         </Box>
       )}
 
@@ -708,33 +950,91 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
 
       {selected && (
         <Box ref={selectedRef} style={cardStyle}>
-          <Box sx={{ display: 'flex', gap: 2, alignItems: 'center', mb: 2 }}>
+          {/* «Паспорт» финальной карточки (уточнение Виктора 2026-12-11):
+              все шаги сразу списком «ключ: значение»; пройденный шаг —
+              зелёная галочка; текущий инпут мигает неоном; будущие авто-
+              значения — «???» (азарт), при «Создать НФТ» впечатываются
+              поочерёдно поверх вопросов; кнопка пульсирует акцентом. */}
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 0.5 }}>
+            <Typography sx={{ fontFamily: 'monospace', fontSize: '13px', color: colors.textSecondary, minWidth: 92, flexShrink: 0 }}>
+              {t('giftsStepAvatar') || 'Аватар'}:
+            </Typography>
             <img
-              src={selected.largeUrl}
+              src={selected.smallUrl}
               alt={`${selected.name} #${selected.num}`}
-              style={{
-                width: 96,
-                height: 96,
-                borderRadius: 12,
-                objectFit: 'cover',
-                border: `1px solid ${colors.border}`,
-                boxShadow: `0 0 10px ${colors.shadow}`,
-              }}
+              style={{ width: 40, height: 40, borderRadius: 8, objectFit: 'cover', border: `1px solid ${colors.border}`, flexShrink: 0 }}
             />
-            <Box>
-              <Typography sx={{ fontSize: '15px', fontWeight: 700, color: colors.text }}>
-                {selected.name} #{selected.num}
+            <Typography sx={{ fontSize: '12px', color: colors.text, flex: 1, minWidth: 0 }}>
+              {selected.name} #{selected.num}
+            </Typography>
+            <span style={{ color: '#22C55E', fontSize: '16px', fontWeight: 700, flexShrink: 0 }}>✓</span>
+          </Box>
+          <Box sx={{ textAlign: 'right', mb: 1.5 }}>
+            <Button
+              size="small"
+              href={selected.tmeUrl}
+              target="_blank"
+              rel="noreferrer noopener"
+              sx={{ textTransform: 'none', color: colors.accent, p: 0, fontSize: '11px' }}
+            >
+              {t('giftsOpenTelegram') || 'Открыть в Telegram'} ↗
+            </Button>
+          </Box>
+
+          {/* Шаг «Домен» — текущий инпут: мигает неоном, пока не заполнен */}
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>
+            <Typography sx={{ fontFamily: 'monospace', fontSize: '13px', color: colors.textSecondary, minWidth: 92, flexShrink: 0 }}>
+              {t('giftsStepDomain') || 'Домен'}:
+            </Typography>
+            {domainState?.status === 'mine' && num !== null ? (
+              <>
+                <Typography sx={{ fontSize: '13px', color: colors.text, flex: 1 }}>{num}.ton</Typography>
+                <span style={{ color: '#22C55E', fontSize: '16px', fontWeight: 700 }}>✓</span>
+              </>
+            ) : mode === 'free' ? (
+              <>
+                <Box
+                  sx={{
+                    flex: 1,
+                    minWidth: 0,
+                    borderRadius: '12px',
+                    border: `1px solid ${targetDomain ? colors.border : colors.accent}`,
+                    ...(targetDomain
+                      ? {}
+                      : {
+                          '@keyframes giftNeon': {
+                            '0%, 100%': { boxShadow: `0 0 3px ${colors.shadow}` },
+                            '50%': { boxShadow: `0 0 16px ${colors.shadow}` },
+                          },
+                          animation: 'giftNeon 1.2s ease-in-out infinite',
+                        }),
+                  }}
+                >
+                  <select
+                    value={targetDomain?.address ?? ''}
+                    onChange={(e) => {
+                      const d = myDomains.find((x) => x.address === e.target.value);
+                      setTargetDomain(d ?? null);
+                    }}
+                    style={{ ...inputStyle, appearance: 'none' as const, cursor: 'pointer', border: 'none', marginBottom: 0 }}
+                  >
+                    <option value="">{t('giftsPickDomain') || 'Выберите свой домен для аватара'}</option>
+                    {myDomains.map((d) => (
+                      <option key={d.address} value={d.address}>
+                        {d.name}
+                      </option>
+                    ))}
+                  </select>
+                </Box>
+                {targetDomain && (
+                  <span style={{ color: '#22C55E', fontSize: '16px', fontWeight: 700, flexShrink: 0 }}>✓</span>
+                )}
+              </>
+            ) : (
+              <Typography sx={{ fontSize: '13px', color: colors.textSecondary, flex: 1 }}>
+                —
               </Typography>
-              <Button
-                size="small"
-                href={selected.tmeUrl}
-                target="_blank"
-                rel="noreferrer noopener"
-                sx={{ textTransform: 'none', color: colors.accent, p: 0, mt: 0.5, fontSize: '12px' }}
-              >
-                {t('giftsOpenTelegram') || 'Открыть в Telegram'} ↗
-              </Button>
-            </Box>
+            )}
           </Box>
 
           {domainLoading && (
@@ -760,12 +1060,6 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
             </Alert>
           )}
 
-          {domainState?.status === 'mine' && (
-            <Alert severity="success" sx={{ mb: 1.5, fontSize: '12px' }}>
-              {t('giftsYourDomain') || 'Ваш домен'}: {num}.ton
-            </Alert>
-          )}
-
           {domainState?.status === 'owned' && (
             <Alert severity="warning" sx={{ mb: 1.5, fontSize: '12px' }}>
               <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5 }}>
@@ -787,36 +1081,101 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
                     Tonviewer ↗
                   </Button>
                 )}
+                {mode === 'club' && num !== null && (
+                  <>
+                    <span>
+                      {t('giftsClubGateOwned') ||
+                        'Минт 10k Club возможен только владельцу этого домена — купите домен, и гифт-паспорт ваш.'}
+                    </span>
+                    <Button
+                      size="small"
+                      href={`https://webdom.market/domain/${num}.ton${WEBDOM_REFERRAL_CODE ? `?r=${encodeURIComponent(WEBDOM_REFERRAL_CODE)}` : ''}`}
+                      target="_blank"
+                      rel="noreferrer noopener"
+                      sx={{ ...buttonSx, alignSelf: 'flex-start', fontSize: '12px' }}
+                    >
+                      {t('giftsBuyDomain') || 'Купить домен'} ↗
+                    </Button>
+                  </>
+                )}
               </Box>
             </Alert>
           )}
 
-          {domainState?.status !== 'mine' && (
-            <Box sx={{ mb: 1.5 }}>
-              <Typography sx={{ fontSize: '12px', color: colors.textSecondary, mb: 0.5 }}>
-                {t('giftsPickDomain') || 'Выберите свой домен для аватара'}
+          {/* Авто-шаги: «???» до «Создать НФТ», затем поочерёдная печать */}
+          {mintValues.map((row, i) => (
+            <Box
+              key={row.key}
+              sx={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 1,
+                mb: 1,
+                opacity: revealStep > i ? 1 : 0.55,
+                transition: 'opacity 0.4s',
+              }}
+            >
+              <Typography sx={{ fontFamily: 'monospace', fontSize: '13px', color: colors.textSecondary, minWidth: 92, flexShrink: 0 }}>
+                {row.label}:
               </Typography>
-              <select
-                value={targetDomain?.address ?? ''}
-                onChange={(e) => {
-                  const d = myDomains.find((x) => x.address === e.target.value);
-                  setTargetDomain(d ?? null);
-                }}
-                style={{ ...inputStyle, appearance: 'none' as const, cursor: 'pointer' }}
-              >
-                <option value="">—</option>
-                {myDomains.map((d) => (
-                  <option key={d.address} value={d.address}>
-                    {d.name}
-                  </option>
-                ))}
-              </select>
+              {revealStep > i ? (
+                <Typography
+                  sx={{
+                    fontSize: '11px',
+                    color: colors.text,
+                    flex: 1,
+                    minWidth: 0,
+                    fontFamily: 'monospace',
+                    wordBreak: 'break-all',
+                    '@keyframes giftPrint': {
+                      '0%': { opacity: 0, clipPath: 'inset(0 100% 0 0)' },
+                      '100%': { opacity: 1, clipPath: 'inset(0 0 0 0)' },
+                    },
+                    animation: 'giftPrint 0.9s steps(14, end) both',
+                  }}
+                >
+                  {row.value}
+                </Typography>
+              ) : (
+                <Typography sx={{ fontSize: '13px', color: colors.textSecondary, flex: 1, fontFamily: 'monospace', letterSpacing: '3px' }}>
+                  ???
+                </Typography>
+              )}
             </Box>
-          )}
+          ))}
 
-          <Button fullWidth onClick={handleSetAvatar} disabled={!canSave} sx={buttonSx}>
+          <Button
+            fullWidth
+            onClick={handleMintPreview}
+            disabled={!canMint}
+            sx={{
+              ...buttonSx,
+              mt: 1,
+              ...(canMint
+                ? {
+                    '@keyframes giftPulse': {
+                      '0%, 100%': { boxShadow: `0 4px 14px ${colors.shadow}`, filter: 'brightness(1)' },
+                      '50%': { boxShadow: `0 0 26px ${colors.shadow}`, filter: 'brightness(1.18)' },
+                    },
+                    animation: 'giftPulse 1.8s ease-in-out infinite',
+                  }
+                : {}),
+            }}
+          >
+            {mintRevealed
+              ? t('giftsMintSoon') || 'Минт NFT — скоро (раунд 1)'
+              : revealing
+                ? '…'
+                : t('giftsCreateNft') || 'Создать НФТ'}
+          </Button>
+
+          <Button fullWidth onClick={handleSetAvatar} disabled={!canSave} sx={{ ...buttonSx, mt: 1.5 }}>
             {saving ? t('giftsSaving') || 'Сохранение…' : t('giftsSetAvatar') || 'Влить в аватар'}
           </Button>
+          <Typography sx={{ fontSize: '10px', color: colors.textSecondary, mt: 0.75, lineHeight: 1.4 }}>
+            {t('giftsAutoProfileHint') ||
+              'До чеканки NFT под капотом готовится блокчейн-профиль домена: картинка гифта + название NFT + категория NFT + описание со ссылкой на паспорт. Сам NFT возьмёт картинку гифта и возможности DNS-записей домена, если вы им владеете.'}
+          </Typography>
         </Box>
       )}
     </Box>
