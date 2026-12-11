@@ -60,8 +60,16 @@ const GiftLottieIcon: React.FC = () => {
     };
   }, [animationData]);
 
-  if (!animationData) return null;
-  return <Lottie animationData={animationData} loop style={{ width: 80, height: 80 }} />;
+  // Каждый инстанс получает СВОЮ глубокую копию animationData: lottie-web
+  // мутирует переданный объект при инициализации, и ремаунт с уже изменённым
+  // кэшем (возврат на страницу) падает на чтении .length у слоёв/assets.
+  const animationCopy = React.useMemo(
+    () => (animationData ? (JSON.parse(JSON.stringify(animationData)) as object) : null),
+    [animationData]
+  );
+
+  if (!animationCopy) return null;
+  return <Lottie animationData={animationCopy} loop style={{ width: 80, height: 80 }} />;
 };
 
 
