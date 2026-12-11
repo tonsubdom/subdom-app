@@ -30,6 +30,7 @@ import { convertUserFriendlyToRaw, getNftOwnerAddress, resolveAddressToDomain } 
 import { TransactionService } from '@/services/transactionService';
 import { track } from '@/utils/analytics';
 import { hapticImpact, hapticNotification, hapticSelection } from '@/utils/haptics';
+import { sanitizeGiftLottie } from '@/utils/giftLottie';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { useTonWallet, useTonConnectUI } from '@tonconnect/ui-react';
 import { buildOwnerDnsTextPayloads, buildOwnerPicturePayload, resolveDomainNftAddress } from '@/services/ownerMetaService';
@@ -47,6 +48,18 @@ const PROBE_TIMEOUT_MS = 10000;
 // Барабан рендерит список несколько раз подряд, чтобы прокрутка всегда
 // шла вперёд с видимым разгоном, а не дёргалась на короткой ленте.
 const TRACK_REPEAT = 4;
+
+// Турбо (идея владельца продукта 2026-12-11, механика «поймай свою
+// коллекцию»): удержание = разгон ленты («кручу сам»), отпускание =
+// попытка поймать выбранную коллекцию в огненной зоне по центру.
+// Попадание → резкое торможение на своей коллекции; 5 промахов →
+// случайная ДРУГАЯ коллекция с тем же номером (ставка — азарт).
+const TURBO_ATTEMPTS = 5;
+const TURBO_BASE_SPEED = 780; // px/s — спокойная крутка
+const TURBO_HOLD_SPEED = 2100; // px/s — разгон при удержании
+const TURBO_ACCEL = 2600; // px/s² — скорость подхода к целевой скорости
+const TURBO_STOP_MS = 550; // резкое торможение при попадании
+const TURBO_FAIL_STOP_MS = 800; // торможение после 5 промахов
 
 // Режим «10k Club» — ТОЛЬКО ResistanceDog (решение владельца продукта 2026-12-11):
 // движущая сила — дефицит REDO (~500 GRAM в официальной коллекции) против
@@ -143,8 +156,9 @@ function loadHeaderLottie(url: string): Promise<object> {
     headerLottiePromises[url] = fetch(url)
       .then((res) => res.json())
       .then((data) => {
-        headerLottieCache[url] = data;
-        return data;
+        const clean = sanitizeGiftLottie(data);
+        headerLottieCache[url] = clean;
+        return clean;
       });
   }
   return headerLottiePromises[url];
@@ -280,6 +294,21 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
   const revealTimerRef = useRef<number | null>(null);
   const lastTickIdxRef = useRef<number>(-1);
 
+  // Турбо-состояние: active — лента крутится по кругу, holding — кнопка
+  // зажата (разгон), attempts — оставшиеся попытки поймать момент,
+  // flash — короткая вспышка «попал/промах» для визуала.
+  const [turboActive, setTurboActive] = useState(false);
+  const [turboHolding, setTurboHolding] = useState(false);
+  const [turboAttempts, setTurboAttempts] = useState(TURBO_ATTEMPTS);
+  const [turboFlash, setTurboFlash] = useState<'hit' | 'miss' | null>(null);
+  const turboRafRef = useRef<number | null>(null);
+  const turboPosRef = useRef(0);
+  const turboSpeedRef = useRef(TURBO_BASE_SPEED);
+  const turboHoldingRef = useRef(false);
+  const turboLastTsRef = useRef(0);
+  const turboListRef = useRef<{ list: GiftItem[]; targetIdx: number } | null>(null);
+  const turboFlashTimerRef = useRef<number | null>(null);
+
   const showSnackbar = (message: string, type: 'success' | 'error' = 'success') => {
     setSnackbar(<ShowSnackbar message={message} type={type} onClose={() => setSnackbar(null)} />);
   };
@@ -306,6 +335,14 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
       cancelAnimationFrame(spinRafRef.current);
       spinRafRef.current = null;
     }
+    if (turboRafRef.current !== null) {
+      cancelAnimationFrame(turboRafRef.current);
+      turboRafRef.current = null;
+    }
+    turboListRef.current = null;
+    turboHoldingRef.current = false;
+    setTurboActive(false);
+    setTurboHolding(false);
   }, []);
 
   const resetReveal = useCallback(() => {
@@ -322,6 +359,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
     () => () => {
       stopSpinAnimation();
       if (revealTimerRef.current !== null) clearTimeout(revealTimerRef.current);
+      if (turboFlashTimerRef.current !== null) clearTimeout(turboFlashTimerRef.current);
     },
     [stopSpinAnimation]
   );
@@ -366,8 +404,11 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
     [isTestnet, wallet?.account?.address]
   );
 
+  // anchorScroll=false — вход по диплинку: страница остаётся на верху
+  // (шапка не обрезана), рулетка крутится на своём месте внизу экрана.
+  // Якоря при действиях юзера остаются (уточнение владельца продукта 2026-12-11).
   const spin = useCallback(
-    (list: GiftItem[], targetIdx: number) => {
+    (list: GiftItem[], targetIdx: number, anchorScroll = true) => {
       const el = trackRef.current;
       if (!el || list.length === 0) {
         setPhase('stopped');
@@ -377,7 +418,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
       setPhase('spinning');
       setSelected(null);
       hapticImpact('light');
-      scrollToRef(rouletteRef);
+      if (anchorScroll) scrollToRef(rouletteRef);
 
       // Цель предрешена вводом (не рандом) — во второй копии ленты,
       // чтобы прокрутка всегда шла вперёд.
@@ -405,7 +446,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
           hapticImpact('medium');
           hapticNotification('success');
           track('gifts_spin_stopped', { count: list.length });
-          scrollToRef(selectedRef);
+          if (anchorScroll) scrollToRef(selectedRef);
         }
       };
       spinRafRef.current = requestAnimationFrame(step);
@@ -414,7 +455,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
   );
 
   const loadNumber = useCallback(
-    async (n: number) => {
+    async (n: number, anchorScroll = true) => {
       stopSpinAnimation();
       setNum(n);
       setSelected(null);
@@ -462,15 +503,18 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
       setSpinTargetIdx(idx);
       setPhase('ready');
       // rAF: лента должна отрендериться до старта спина (trackRef иначе null).
-      requestAnimationFrame(() => spin(list, idx));
+      requestAnimationFrame(() => spin(list, idx, anchorScroll));
     },
     [checkDomain, spin, stopSpinAnimation, resetReveal]
   );
 
-  // Приход по диплинку с номером (?gifts=7707) — сразу загружаем.
+  // Приход по диплинку с номером (?gifts=7707) — сразу загружаем, но БЕЗ
+  // скролла страницы: верх (шапка GIFT+DNS) не обрезан, лента рулетки
+  // видна внизу экрана в стартовом положении (уточнение владельца продукта
+  // 2026-12-11: центрирование при заходе обрезало верх — так не надо).
   useEffect(() => {
     if (initialNumber && /^\d{1,4}$/.test(initialNumber)) {
-      loadNumber(parseInt(initialNumber, 10));
+      loadNumber(parseInt(initialNumber, 10), false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -511,6 +555,25 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
   // Свободный режим: одна выбранная коллекция + номер. Домен номера здесь
   // не проверяем (смысл режима — аватар из любой коллекции, не матч домена) —
   // целевой домен юзер выбирает пикером своих доменов ниже.
+  // Общий список для спокойного спина и Турбо: гифты с ТЕМ ЖЕ номером из
+  // разных коллекций (визуал), номер всегда совпадает с введённым.
+  // Существование фильтруем загрузкой превью.
+  const buildFreeGiftList = async (n: number, slug: string): Promise<{ found: GiftItem[]; idx: number } | null> => {
+    if (n < 1 || !GIFT_COLLECTIONS.some((c) => c.slug === slug)) return null;
+    const candidates: GiftItem[] = GIFT_COLLECTIONS.map((c) => ({
+      slug: c.slug,
+      name: c.name,
+      num: n,
+      smallUrl: giftImageUrl(c.slug, n, 'small'),
+      largeUrl: giftImageUrl(c.slug, n, 'large'),
+      tmeUrl: giftTelegramUrl(c.slug, n),
+    }));
+    const exists = await Promise.all(candidates.map((c) => probeImage(c.smallUrl)));
+    const found = candidates.filter((_, i) => exists[i]);
+    const idx = found.findIndex((g) => g.slug === slug);
+    return idx < 0 ? null : { found, idx };
+  };
+
   const handleFreeSubmit = async () => {
     if (!freeCollection || !/^\d{1,4}$/.test(numberInput)) return;
     const n = parseInt(numberInput, 10);
@@ -523,34 +586,181 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
     setPhase('loading');
     setGifts([]);
     track('gifts_free_submitted', { num: n, slug: freeCollection });
-    const col = GIFT_COLLECTIONS.find((c) => c.slug === freeCollection);
-    if (!col || n < 1) {
+    const built = await buildFreeGiftList(n, freeCollection);
+    if (!built) {
       setPhase('ready');
       return;
     }
-    // Рулетка крутит гифты с ТЕМ ЖЕ номером из разных коллекций (визуал),
-    // остановка предрешена на выбранной коллекции — номер всегда совпадает
-    // с введённым, путаницы нет. Существование фильтруем загрузкой превью.
-    const candidates: GiftItem[] = GIFT_COLLECTIONS.map((c) => ({
-      slug: c.slug,
-      name: c.name,
-      num: n,
-      smallUrl: giftImageUrl(c.slug, n, 'small'),
-      largeUrl: giftImageUrl(c.slug, n, 'large'),
-      tmeUrl: giftTelegramUrl(c.slug, n),
-    }));
-    const exists = await Promise.all(candidates.map((c) => probeImage(c.smallUrl)));
-    const found = candidates.filter((_, i) => exists[i]);
-    const idx = found.findIndex((g) => g.slug === freeCollection);
-    if (idx < 0) {
-      setPhase('ready');
-      return;
-    }
-    setGifts(found);
-    setSpinTargetIdx(idx);
+    setGifts(built.found);
+    setSpinTargetIdx(built.idx);
     setPhase('ready');
     // rAF: лента должна отрендериться до старта спина (trackRef иначе null).
-    requestAnimationFrame(() => spin(found, idx));
+    requestAnimationFrame(() => spin(built.found, built.idx));
+  };
+
+  // ── Турбо: «поймай свою коллекцию» ─────────────────────────────────────
+  // Бесконечная крутка по кругу: скорость плавно стремится к целевой
+  // (удержание = разгон, «кручу сам»). Позиция копится в turboPosRef,
+  // scrollLeft — остаток по ширине списка (лента в TRACK_REPEAT копиях).
+  const turboAttemptsRef = useRef(TURBO_ATTEMPTS);
+
+  const turboTick = useCallback((now: number) => {
+    const el = trackRef.current;
+    const data = turboListRef.current;
+    if (!el || !data) return;
+    const dt = Math.min(0.05, (now - turboLastTsRef.current) / 1000);
+    turboLastTsRef.current = now;
+    const targetSpeed = turboHoldingRef.current ? TURBO_HOLD_SPEED : TURBO_BASE_SPEED;
+    const dv = TURBO_ACCEL * dt;
+    turboSpeedRef.current += Math.max(-dv, Math.min(dv, targetSpeed - turboSpeedRef.current));
+    turboPosRef.current += turboSpeedRef.current * dt;
+    const listWidth = data.list.length * ITEM_W;
+    el.scrollLeft = turboPosRef.current % listWidth;
+    // Тактильные щелчки при удержании — «джойстик»-ощущение крутки.
+    const centerIdx = Math.floor((el.scrollLeft + (el.clientWidth - CARD_W) / 2) / ITEM_W) % data.list.length;
+    if (turboHoldingRef.current && centerIdx !== lastTickIdxRef.current) {
+      lastTickIdxRef.current = centerIdx;
+      hapticSelection();
+    }
+    turboRafRef.current = requestAnimationFrame(turboTick);
+  }, []);
+
+  const flashTurbo = (kind: 'hit' | 'miss') => {
+    setTurboFlash(kind);
+    if (turboFlashTimerRef.current !== null) clearTimeout(turboFlashTimerRef.current);
+    turboFlashTimerRef.current = window.setTimeout(() => setTurboFlash(null), 650);
+  };
+
+  // Резкое торможение на карточке idx (вперёд, с выбегом) и финал спина.
+  const turboStop = (idx: number, ms: number, outcome: 'hit' | 'fail') => {
+    const el = trackRef.current;
+    const data = turboListRef.current;
+    if (!el || !data) return;
+    if (turboRafRef.current !== null) {
+      cancelAnimationFrame(turboRafRef.current);
+      turboRafRef.current = null;
+    }
+    turboHoldingRef.current = false;
+    setTurboHolding(false);
+    const listWidth = data.list.length * ITEM_W;
+    const start = turboPosRef.current;
+    let target = idx * ITEM_W - (el.clientWidth - CARD_W) / 2;
+    while (target < start + el.clientWidth * 0.6) target += listWidth;
+    const t0 = performance.now();
+    const easeOut = (x: number) => 1 - Math.pow(1 - x, 3);
+    const step = (now: number) => {
+      const p = Math.min(1, (now - t0) / ms);
+      turboPosRef.current = start + (target - start) * easeOut(p);
+      el.scrollLeft = turboPosRef.current % listWidth;
+      if (p < 1) {
+        turboRafRef.current = requestAnimationFrame(step);
+        return;
+      }
+      turboRafRef.current = null;
+      turboListRef.current = null;
+      setTurboActive(false);
+      setSelected(data.list[idx]);
+      setSpinTargetIdx(idx);
+      setPhase('stopped');
+      if (outcome === 'hit') {
+        hapticImpact('heavy');
+        hapticNotification('success');
+        showSnackbar(t('giftsTurboHit') || 'Поймал свою коллекцию!');
+        track('gifts_turbo_hit', { num: data.list[idx].num });
+      } else {
+        hapticNotification('warning');
+        showSnackbar(t('giftsTurboFail') || '5 промахов — выпала случайная коллекция', 'error');
+        track('gifts_turbo_fail', { num: data.list[idx].num });
+      }
+      scrollToRef(selectedRef);
+    };
+    turboRafRef.current = requestAnimationFrame(step);
+  };
+
+  const handleTurboStart = async () => {
+    if (!freeCollection || !/^\d{1,4}$/.test(numberInput)) return;
+    const n = parseInt(numberInput, 10);
+    stopSpinAnimation();
+    setNum(n);
+    setSelected(null);
+    setTargetDomain(null);
+    setDomainState(null);
+    resetReveal();
+    setPhase('loading');
+    setGifts([]);
+    turboAttemptsRef.current = TURBO_ATTEMPTS;
+    setTurboAttempts(TURBO_ATTEMPTS);
+    track('gifts_turbo_started', { num: n, slug: freeCollection });
+    const built = await buildFreeGiftList(n, freeCollection);
+    if (!built) {
+      setPhase('ready');
+      return;
+    }
+    setGifts(built.found);
+    setSpinTargetIdx(built.idx);
+    // Одна коллекция в списке — ловить нечего: обычный спокойный спин.
+    if (built.found.length < 2) {
+      setPhase('ready');
+      requestAnimationFrame(() => spin(built.found, built.idx));
+      return;
+    }
+    turboListRef.current = { list: built.found, targetIdx: built.idx };
+    turboPosRef.current = 0;
+    turboSpeedRef.current = TURBO_BASE_SPEED;
+    lastTickIdxRef.current = -1;
+    setPhase('spinning');
+    setTurboActive(true);
+    hapticImpact('medium');
+    // rAF: лента должна отрендериться до старта (trackRef иначе null).
+    requestAnimationFrame(() => {
+      const el = trackRef.current;
+      if (!el || !turboListRef.current) return;
+      el.scrollLeft = 0;
+      turboLastTsRef.current = performance.now();
+      turboRafRef.current = requestAnimationFrame(turboTick);
+    });
+  };
+
+  // Зажал = разгон; отпустил = попытка. Попадание = карточка выбранной
+  // коллекции под центральным маркером в момент отпускания.
+  const handleTurboPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!turboActive) {
+      handleTurboStart();
+      return;
+    }
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    turboHoldingRef.current = true;
+    setTurboHolding(true);
+    hapticImpact('light');
+  };
+
+  const handleTurboRelease = () => {
+    if (!turboActive || !turboHoldingRef.current) return;
+    turboHoldingRef.current = false;
+    setTurboHolding(false);
+    const el = trackRef.current;
+    const data = turboListRef.current;
+    if (!el || !data) return;
+    const listWidth = data.list.length * ITEM_W;
+    const pos = turboPosRef.current % listWidth;
+    const centerIdx = Math.floor((pos + (el.clientWidth - CARD_W) / 2) / ITEM_W) % data.list.length;
+    if (centerIdx === data.targetIdx) {
+      flashTurbo('hit');
+      turboStop(data.targetIdx, TURBO_STOP_MS, 'hit');
+      return;
+    }
+    turboAttemptsRef.current -= 1;
+    const left = turboAttemptsRef.current;
+    setTurboAttempts(left);
+    flashTurbo('miss');
+    hapticImpact('rigid');
+    hapticNotification('error');
+    track('gifts_turbo_miss', { attemptsLeft: left });
+    if (left <= 0) {
+      let rnd = Math.floor(Math.random() * data.list.length);
+      if (rnd === data.targetIdx) rnd = (rnd + 1) % data.list.length;
+      turboStop(rnd, TURBO_FAIL_STOP_MS, 'fail');
+    }
   };
 
   const handleSelect = (g: GiftItem) => {
@@ -775,7 +985,9 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
         </Box>
       </Box>
 
-      <Box style={{ ...cardStyle, padding: '12px 16px' }}>
+      {/* Список возможностей уплотнён (фидбек 2026-12-11): в стартовом
+          положении лента-витрина должна быть видна внизу экрана. */}
+      <Box style={{ ...cardStyle, padding: '10px 16px' }}>
         {[
           { icon: '🖼️', text: t('giftsFeatureAvatar') || 'Аватар NFT — новый NFT берёт картинку гифта' },
           { icon: '✈️', text: t('giftsFeatureTelegram') || 'Telegram-профиль — редирект на ваш аккаунт в Telegram (по желанию)' },
@@ -785,7 +997,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
           { icon: '📦', text: t('giftsFeatureTorrent') || 'Торрент — файлы в TON Storage по диплинку' },
           { icon: '🔘', text: t('giftsFeatureButtons') || 'Кнопки на маркетплейсе — все возможности в одном NFT' },
         ].map((f, i) => (
-          <Box key={i} sx={{ display: 'flex', alignItems: 'flex-start', gap: 1, py: 0.5 }}>
+          <Box key={i} sx={{ display: 'flex', alignItems: 'flex-start', gap: 1, py: 0.25 }}>
             <span style={{ fontSize: '14px', lineHeight: '18px', flexShrink: 0 }}>{f.icon}</span>
             <Typography sx={{ fontSize: '12px', color: colors.textSecondary, lineHeight: '18px' }}>
               {f.text}
@@ -979,6 +1191,44 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
               )}
             </Button>
           </Box>
+          {/* Турбо (идея владельца продукта 2026-12-11, «поймай свою
+              коллекцию»): первое нажатие = старт бесконечной крутки,
+              дальше зажал = разгон, отпустил в огненной зоне = попытка. */}
+          <Button
+            onPointerDown={handleTurboPointerDown}
+            onPointerUp={handleTurboRelease}
+            onPointerCancel={handleTurboRelease}
+            disabled={
+              phase === 'loading' ||
+              (spinning && !turboActive) ||
+              (!turboActive && (!freeCollection || !/^\d{1,4}$/.test(numberInput)))
+            }
+            sx={{
+              ...buttonSx,
+              mt: 1.5,
+              width: '100%',
+              py: 1.25,
+              fontSize: '15px',
+              background: turboHolding
+                ? 'linear-gradient(135deg, #FF3D00 0%, #FFD700 100%)'
+                : 'linear-gradient(135deg, #FF6B00 0%, #FF9E00 100%)',
+              color: '#000000',
+              boxShadow: turboActive ? '0 0 18px rgba(255,107,0,0.65)' : '0 4px 14px rgba(255,107,0,0.35)',
+              transform: turboHolding ? 'scale(1.03)' : 'scale(1)',
+              transition: 'transform 0.15s, box-shadow 0.2s',
+              touchAction: 'none',
+              userSelect: 'none',
+              '&.Mui-disabled': { background: colors.border, color: colors.textSecondary, boxShadow: 'none' },
+            }}
+          >
+            {turboActive
+              ? `🔥 ${turboHolding ? (t('giftsTurboRelease') || 'Отпускай!') : (t('giftsTurboHold') || 'Держи и отпусти в момент')} · ${turboAttempts}/${TURBO_ATTEMPTS}`
+              : `🔥 ${t('giftsTurbo') || 'Турбо'} · ${TURBO_ATTEMPTS}/${TURBO_ATTEMPTS}`}
+          </Button>
+          <Typography sx={{ fontSize: '10.5px', color: colors.textSecondary, textAlign: 'center', mt: 0.75, lineHeight: 1.4 }}>
+            {t('giftsTurboHint') ||
+              'Зажми и отпусти, когда твоя коллекция в огненной зоне по центру. Все 5 промахов → случайная коллекция с тем же номером.'}
+          </Typography>
         </Box>
       )}
 
@@ -1102,11 +1352,64 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
       )}
 
       {gifts.length > 0 && (mode === 'clubs' || mode === 'free') && (
-        <Box ref={rouletteRef} style={{ ...cardStyle, padding: '12px 0' }}>
+        <Box ref={rouletteRef} style={{ ...cardStyle, padding: '12px 0', position: 'relative', overflow: 'hidden' }}>
           {/* Указатель рулетки — по центру, карточка под ним после остановки */}
           <Box sx={{ textAlign: 'center', color: colors.accent, fontSize: '16px', lineHeight: 1, mb: 0.5 }}>
             ▼
           </Box>
+          {turboActive && (
+            <>
+              {/* Огненная зона по центру — «момент» для отпускания Турбо.
+                  Вспышка зелёным/красным на попадание/промах. */}
+              <Box
+                sx={{
+                  position: 'absolute',
+                  left: '50%',
+                  top: 26,
+                  transform: 'translateX(-50%)',
+                  width: CARD_W + 10,
+                  height: CARD_W + 10,
+                  borderRadius: '14px',
+                  border: `2px solid ${turboFlash === 'hit' ? '#22C55E' : turboFlash === 'miss' ? '#EF4444' : '#FF6B00'}`,
+                  boxShadow: `0 0 ${turboHolding ? 26 : 14}px rgba(255,107,0,${turboHolding ? 0.9 : 0.55})`,
+                  pointerEvents: 'none',
+                  zIndex: 2,
+                  transition: 'border-color 0.15s, box-shadow 0.2s',
+                }}
+              />
+              {/* Антураж скорости по краям — «горит огнём», ярче при удержании */}
+              <Box
+                sx={{
+                  position: 'absolute',
+                  left: 0,
+                  top: 0,
+                  bottom: 0,
+                  width: 46,
+                  pointerEvents: 'none',
+                  zIndex: 1,
+                  background: 'linear-gradient(to right, rgba(255,61,0,0.5), rgba(255,158,0,0.18), transparent)',
+                  animation: 'turboFlicker 0.35s ease-in-out infinite alternate',
+                  '@keyframes turboFlicker': {
+                    from: { opacity: turboHolding ? 0.8 : 0.4 },
+                    to: { opacity: turboHolding ? 1 : 0.65 },
+                  },
+                }}
+              />
+              <Box
+                sx={{
+                  position: 'absolute',
+                  right: 0,
+                  top: 0,
+                  bottom: 0,
+                  width: 46,
+                  pointerEvents: 'none',
+                  zIndex: 1,
+                  background: 'linear-gradient(to left, rgba(255,61,0,0.5), rgba(255,158,0,0.18), transparent)',
+                  animation: 'turboFlicker 0.35s ease-in-out infinite alternate',
+                }}
+              />
+            </>
+          )}
           <Box
             ref={trackRef}
             sx={{
