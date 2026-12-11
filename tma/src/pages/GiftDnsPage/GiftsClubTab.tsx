@@ -169,11 +169,20 @@ const HeaderLottie: React.FC<{ url: string; fallbackSrc: string; size: number }>
     };
   }, [url, animationData]);
 
+  // Каждый инстанс получает СВОЮ глубокую копию animationData: lottie-web
+  // мутирует переданный объект при инициализации, и два <Lottie> с одним
+  // общим объектом (кэш на модуле) могут упасть на чтении .length у
+  // уже изменённых слоёв/assets (REDO с precomp-assets особенно).
+  const animationCopy = useMemo(
+    () => (animationData ? (JSON.parse(JSON.stringify(animationData)) as object) : null),
+    [animationData]
+  );
+
   if (failed) {
     return <img src={fallbackSrc} alt="" style={{ width: size, height: size, objectFit: 'cover', borderRadius: 6 }} />;
   }
-  if (!animationData) return <Box sx={{ width: size, height: size }} />;
-  return <Lottie animationData={animationData} loop style={{ width: size, height: size }} />;
+  if (!animationCopy) return <Box sx={{ width: size, height: size }} />;
+  return <Lottie animationData={animationCopy} loop style={{ width: size, height: size }} />;
 };
 
 // Неоновая подсветка ТЕКУЩЕГО шага (договорённость 2026-12-11): инпут,
@@ -233,11 +242,10 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
   const [tonConnectUI] = useTonConnectUI();
   const { proxyCollections, sbtCollections } = useBlockchainItems();
 
-  // Три режима блока «Gift+DNS» (решение владельца продукта 2026-12-11):
-  // club — рулетка по номеру across всех коллекций (10k Club),
-  // holders — маскоты TOP HOLDERS (коллекция появится в раунде 1, пока скоро),
-  // free — свободный режим: выбираешь конкретную коллекцию гифтов + номер.
-  const [mode, setMode] = useState<'club' | 'holders' | 'free'>('club');
+  // Режимы блока «Gift+DNS» (структура 2026-12-11): Клубы (цифры, под-табы
+  // 10k/100k/1m — активен только 10k, остальные откроются по заполнению),
+  // Слова (буквы, скоро), Свободный (любая коллекция), TOP HOLDERS (скоро).
+  const [mode, setMode] = useState<'clubs' | 'words' | 'free' | 'holders'>('clubs');
   const [freeCollection, setFreeCollection] = useState('');
   // Telegram-профиль — опциональный шаг (решение владельца продукта 2026-12-11):
   // галочка СТОИТ изначально, юзер может СНЯТЬ её и отключить шаг —
@@ -488,7 +496,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
     loadNumber(n);
   };
 
-  const switchMode = (m: 'club' | 'holders' | 'free') => {
+  const switchMode = (m: 'clubs' | 'words' | 'free' | 'holders') => {
     if (m === mode) return;
     stopSpinAnimation();
     setMode(m);
@@ -548,7 +556,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
   const handleSelect = (g: GiftItem) => {
     // В 10k Club филлеры с чужими номерами не выбираются — остановка
     // предрешена на введённом номере (без путаницы «домен N ↔ гифт M»).
-    if (mode === 'club' && num !== null && g.num !== num) return;
+    if (mode === 'clubs' && num !== null && g.num !== num) return;
     stopSpinAnimation();
     setSelected(g);
     setPhase('stopped');
@@ -646,7 +654,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
   // в checkDomain — совпадение адреса с привязанным доменом из инпута).
   // Проверки владения самим REDO-гифтом СОЗНАТЕЛЬНО НЕТ: чужой редо можно —
   // иначе отпадает мотивация покупать оставшиеся 4н домены 10k Club.
-  const clubGatePassed = mode !== 'club' || domainState?.status === 'mine';
+  const clubGatePassed = mode !== 'clubs' || domainState?.status === 'mine';
 
   // Авто-значения «печати» финальной карточки: заполняются по формуле из
   // выбранного гифта и домена. Торрент в итерации 1 не читается из DNS —
@@ -803,7 +811,8 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
         }}
       >
         {([
-          { id: 'club' as const, icon: '🎰', label: '10k Club' },
+          { id: 'clubs' as const, icon: '🎰', label: t('giftsModeClubs') || 'Клубы' },
+          { id: 'words' as const, icon: '🔤', label: t('giftsModeWords') || 'Слова' },
           { id: 'free' as const, icon: '🎨', label: t('giftsModeFree') || 'Свободный' },
           { id: 'holders' as const, icon: '🏆', label: 'TOP HOLDERS' },
         ]).map((m) => {
@@ -849,6 +858,55 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
           );
         })}
       </Box>
+
+      {/* Под-табы Клубов: 10k активен, 100k/1m задизейблены — откроются
+          по заполнению (номера получаются походу, не скупаются заранее).
+          Лимиты: 10k — 0000–9999, 100k — 00000–99999, 1m — 000000–999999. */}
+      {mode === 'clubs' && (
+        <Box sx={{ mb: 1.5 }}>
+          <Box sx={{ display: 'flex', gap: 0.75, justifyContent: 'center' }}>
+            {([
+              { id: '10k', label: '10k', enabled: true },
+              { id: '100k', label: '100k 🔒', enabled: false },
+              { id: '1m', label: '1m 🔒', enabled: false },
+            ]).map((tier) => (
+              <Box
+                key={tier.id}
+                component="button"
+                disabled={!tier.enabled}
+                sx={{
+                  border: `1px solid ${tier.enabled ? 'transparent' : colors.border}`,
+                  borderRadius: '20px',
+                  px: 2.5,
+                  py: 0.75,
+                  fontSize: '13px',
+                  fontWeight: 800,
+                  cursor: tier.enabled ? 'pointer' : 'not-allowed',
+                  opacity: tier.enabled ? 1 : 0.55,
+                  background: tier.enabled ? colors.accentGradient : colors.cardBg,
+                  color: tier.enabled ? (isDark ? '#000000' : '#FFFFFF') : colors.textSecondary,
+                  boxShadow: tier.enabled ? `0 2px 10px ${colors.shadow}` : 'none',
+                }}
+              >
+                {tier.label}
+              </Box>
+            ))}
+          </Box>
+          <Typography sx={{ fontSize: '10px', color: colors.textSecondary, textAlign: 'center', mt: 0.75, lineHeight: 1.4 }}>
+            {t('giftsClubsFillHint') ||
+              '100k и 1m откроются по заполнению — номера получаются походу, а не скупаются заранее. Лимиты: 10k — 0000–9999, 100k — 00000–99999, 1m — 000000–999999.'}
+          </Typography>
+        </Box>
+      )}
+
+      {mode === 'words' && (
+        <Box style={cardStyle}>
+          <Alert severity="info" sx={{ fontSize: '12px' }}>
+            {t('giftsWordsSoon') ||
+              'Слова (буквы) — скоро. Домены-слова и их гифт-паспорта появятся в следующих раундах.'}
+          </Alert>
+        </Box>
+      )}
 
       {mode === 'free' && (
         <Box style={cardStyle}>
@@ -924,7 +982,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
         </Box>
       )}
 
-      <Box style={{ ...cardStyle, display: mode === 'club' ? 'block' : 'none' }}>
+      <Box style={{ ...cardStyle, display: mode === 'clubs' ? 'block' : 'none' }}>
         <Typography sx={{ fontSize: '13px', color: colors.textSecondary, mb: 1.5, lineHeight: 1.5 }}>
           {t('giftsIntro') ||
             'Один шаг: нажмите «Крутить» — рулетка остановится на REDO с номером вашего 4-значного домена.'}
@@ -974,7 +1032,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
       {/* Витрина: idle-состояние режима 10k Club — бесконечная медленная
           лента (2 копии списка, translateX -50%, marginRight вместо gap —
           бесшовный цикл). Клик по карточке сразу крутит этот номер. */}
-      {mode === 'club' && phase === 'idle' && (
+      {mode === 'clubs' && phase === 'idle' && (
         <Box style={{ ...cardStyle, padding: '12px 0' }}>
           <Box sx={{ textAlign: 'center', color: colors.accent, fontSize: '16px', lineHeight: 1, mb: 0.5 }}>
             ▼
@@ -1043,7 +1101,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
         </Alert>
       )}
 
-      {gifts.length > 0 && (mode === 'club' || mode === 'free') && (
+      {gifts.length > 0 && (mode === 'clubs' || mode === 'free') && (
         <Box ref={rouletteRef} style={{ ...cardStyle, padding: '12px 0' }}>
           {/* Указатель рулетки — по центру, карточка под ним после остановки */}
           <Box sx={{ textAlign: 'center', color: colors.accent, fontSize: '16px', lineHeight: 1, mb: 0.5 }}>
@@ -1073,7 +1131,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
                       width: CARD_W,
                       flexShrink: 0,
                       scrollSnapAlign: 'center',
-                      cursor: mode === 'club' && num !== null && g.num !== num ? 'default' : 'pointer',
+                      cursor: mode === 'clubs' && num !== null && g.num !== num ? 'default' : 'pointer',
                       borderRadius: '12px',
                       border: `2px solid ${isSelected ? colors.accent : colors.border}`,
                       boxShadow: isSelected ? `0 0 12px ${colors.shadow}` : 'none',
@@ -1243,7 +1301,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
                     Tonviewer ↗
                   </Button>
                 )}
-                {mode === 'club' && num !== null && (
+                {mode === 'clubs' && num !== null && (
                   <>
                     <span>
                       {t('giftsClubGateOwned') ||

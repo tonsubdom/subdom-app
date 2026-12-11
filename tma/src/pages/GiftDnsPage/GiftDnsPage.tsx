@@ -14,8 +14,26 @@ import { useSearchParams } from 'react-router-dom';
 import { useTonWallet } from '@tonconnect/ui-react';
 
 import { Page } from '@/components/Page';
+import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { useTheme } from '@/contexts/ThemeContext';
 import GiftsClubTab from './GiftsClubTab';
+
+// Локальный boundary: краш внутри Gift+DNS не роняет всё приложение в
+// чёрный экран, а показывает сообщение + stack прямо на странице (можно
+// снять скрин для диагностики). Остальная навигация остаётся рабочей.
+function GiftErrorFallback({ error }: { error: unknown }) {
+  const msg = error instanceof Error ? error.message : String(error);
+  const stack = error instanceof Error ? error.stack : undefined;
+  return (
+    <div style={{ padding: 16, color: '#E5E5E5', fontFamily: 'monospace', fontSize: 12 }}>
+      <p>Gift+DNS error:</p>
+      <blockquote style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{msg}</blockquote>
+      {stack && (
+        <pre style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: 10, opacity: 0.8 }}>{stack}</pre>
+      )}
+    </div>
+  );
+}
 
 // Палитра проекта (см. ProfileWidget.tsx / AvatarSecretPage.tsx themeColors):
 // тёмная тема — золото на чёрном, светлая — голубой на белом.
@@ -52,12 +70,14 @@ export const GiftDnsPage: React.FC = () => {
 
   return (
     <Page back={true}>
-      <GiftsClubTab
-        isTestnet={isTestnet}
-        isDark={isDark}
-        colors={colors}
-        initialNumber={searchParams.get('num') ?? searchParams.get('gifts')}
-      />
+      <ErrorBoundary fallback={GiftErrorFallback}>
+        <GiftsClubTab
+          isTestnet={isTestnet}
+          isDark={isDark}
+          colors={colors}
+          initialNumber={searchParams.get('num') ?? searchParams.get('gifts')}
+        />
+      </ErrorBoundary>
     </Page>
   );
 };

@@ -19,6 +19,11 @@ function ErrorBoundaryError({ error }: { error: unknown }) {
               : JSON.stringify(error)}
         </code>
       </blockquote>
+      {error instanceof Error && error.stack && (
+        <pre style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: 11, opacity: 0.75 }}>
+          {error.stack}
+        </pre>
+      )}
     </div>
   );
 }
