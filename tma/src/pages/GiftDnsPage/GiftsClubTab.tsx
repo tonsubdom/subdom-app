@@ -4,7 +4,7 @@
 // GiftDnsPage.tsx; концепт «Гифто-домен», Obsidian
 // Projects/subdom/Гифто-домен (концепт).md, итерация 1). Страница начинается
 // сразу с заголовка GIFT + DNS — без шапки блокчейн-профиля (решение
-// Виктора 2026-12-11, вкладочное разделение убрано как лишнее).
+// владельца продукта 2026-12-11, вкладочное разделение убрано как лишнее).
 // Нарратив — рулетка «перевода подарка в лимитированный»: юзер вводит
 // номер 0000–9999, горизонтальный барабан с разгоном/торможением по
 // Безье показывает все существующие гифты этого номера по коллекциям,
@@ -48,13 +48,13 @@ const PROBE_TIMEOUT_MS = 10000;
 // шла вперёд с видимым разгоном, а не дёргалась на короткой ленте.
 const TRACK_REPEAT = 4;
 
-// Режим «10k Club» — ТОЛЬКО ResistanceDog (решение Виктора 2026-12-11):
+// Режим «10k Club» — ТОЛЬКО ResistanceDog (решение владельца продукта 2026-12-11):
 // движущая сила — дефицит REDO (~500 GRAM в официальной коллекции) против
 // ~100 GRAM за 4-значный домен, дающий доступ к той же картинке в новом
 // функциональном NFT. Все остальные коллекции — в «Свободном» режиме.
 const CLUB_COLLECTION_SLUG = 'resistancedog';
 
-// Витрина (уточнение Виктора 2026-12-11): до ввода номера — медленно
+// Витрина (уточнение владельца продукта 2026-12-11): до ввода номера — медленно
 // зацикленная лента REDO с «красивыми» номерами, чтоб визуально было
 // понятно, что произойдёт при крутке. 0911 = 911 (ведущий ноль в подписи).
 const SHOWCASE_NUMS = [7777, 8080, 5353, 2022, 1011, 7707, 911];
@@ -64,7 +64,7 @@ const SHOWCASE_NUMS = [7777, 8080, 5353, 2022, 1011, 7707, 911];
 const REVEAL_STEP_MS = 1500;
 const REVEAL_FIRST_MS = 800;
 
-// Цена минта (уточнение Виктора 2026-12-11: старт 0.1 GRAM — заменяет
+// Цена минта (уточнение владельца продукта 2026-12-11: старт 0.1 GRAM — заменяет
 // ранее фиксированные 0.05). Повышается с каждым минтом на фиксированный
 // шаг; кто раньше — дешевле. Шаг под формулу 10k: последняя ≈ 99.99 < 100.
 // Реальная цена от числа минтов читается ончейн с контрактом (раунд 1) —
@@ -72,7 +72,7 @@ const REVEAL_FIRST_MS = 800;
 const MINT_START_PRICE_GRAM = 0.1;
 const MINT_PRICE_STEP_GRAM = 0.00999;
 
-// Реферальный код webdom (заводится Виктором на webdom.market/referrals).
+// Реферальный код webdom (заводится владельцем продукта на webdom.market/referrals).
 // Пока пуст — ссылка работает без рефералки; код подставляется через env,
 // не хардкодом (см. память subdom-webdom-referral-links).
 const WEBDOM_REFERRAL_CODE = (import.meta.env.VITE_WEBDOM_REFERRAL_CODE || '').trim();
@@ -117,7 +117,7 @@ interface GiftsClubTabProps {
 const easeInOutCubic = (x: number): number =>
   x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
 
-// Авто-якорь (уточнение Виктора 2026-12-11): при действии страница сама
+// Авто-якорь (уточнение владельца продукта 2026-12-11): при действии страница сама
 // плавно скроллится к той части, где сейчас происходит процесс, — она
 // всегда в фокусе. rAF — чтобы скроллиться уже после рендера цели.
 const scrollToRef = (ref: { current: HTMLDivElement | null }) => {
@@ -126,8 +126,8 @@ const scrollToRef = (ref: { current: HTMLDivElement | null }) => {
   });
 };
 
-// Хедер (уточнение Виктора 2026-12-11): вместо стокового 🎁 — маленькая
-// Lottie REDO #7777 на чёрном (выбор Виктора — НЕ самый дорогой; для
+// Хедер (уточнение владельца продукта 2026-12-11): вместо стокового 🎁 — маленькая
+// Lottie REDO #7777 на чёрном (выбор владельца продукта — НЕ самый дорогой; для
 // справки: топ листинга Fragment #15367 за 7999 GRAM), после DNS —
 // анимированный #1991 как символ DNS-записей в сети. Рендер — тот же
 // паттерн, что у карточки «Каталог» IndexPage (lottie-react + кэш на
@@ -176,6 +176,39 @@ const HeaderLottie: React.FC<{ url: string; fallbackSrc: string; size: number }>
   return <Lottie animationData={animationData} loop style={{ width: size, height: size }} />;
 };
 
+// Неоновая подсветка ТЕКУЩЕГО шага (договорённость 2026-12-11): инпут,
+// куда надо кликнуть сейчас, мигает акцентом — поэтапная интуитивная
+// навигация. Единый хелпер для всех инпутов/селектов.
+const neonPulseSx = (active: boolean, colors: { accent: string; shadow: string; border: string }) =>
+  active
+    ? {
+        border: `1px solid ${colors.accent}`,
+        '@keyframes giftNeon': {
+          '0%, 100%': { boxShadow: `0 0 3px ${colors.shadow}` },
+          '50%': { boxShadow: `0 0 16px ${colors.shadow}` },
+        },
+        animation: 'giftNeon 1.2s ease-in-out infinite',
+      }
+    : { border: `1px solid ${colors.border}` };
+
+// Шеврон справа внутри селекта (appearance:none убирает нативную стрелку) —
+// чтоб было видно, что список раскрывается.
+const SelectChevron: React.FC<{ color: string }> = ({ color }) => (
+  <svg
+    width="16"
+    height="16"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke={color}
+    strokeWidth="2.2"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    style={{ position: 'absolute', right: 12, top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }}
+  >
+    <polyline points="6 9 12 15 18 9" />
+  </svg>
+);
+
 const probeImage = (url: string): Promise<boolean> =>
   new Promise((resolve) => {
     const img = new Image();
@@ -200,13 +233,13 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
   const [tonConnectUI] = useTonConnectUI();
   const { proxyCollections, sbtCollections } = useBlockchainItems();
 
-  // Три режима блока «Gift+DNS» (решение Виктора 2026-12-11):
+  // Три режима блока «Gift+DNS» (решение владельца продукта 2026-12-11):
   // club — рулетка по номеру across всех коллекций (10k Club),
   // holders — маскоты TOP HOLDERS (коллекция появится в раунде 1, пока скоро),
   // free — свободный режим: выбираешь конкретную коллекцию гифтов + номер.
   const [mode, setMode] = useState<'club' | 'holders' | 'free'>('club');
   const [freeCollection, setFreeCollection] = useState('');
-  // Telegram-профиль — опциональный шаг (решение Виктора 2026-12-11):
+  // Telegram-профиль — опциональный шаг (решение владельца продукта 2026-12-11):
   // галочка СТОИТ изначально, юзер может СНЯТЬ её и отключить шаг —
   // не заставляем деанониться. Юзернейм сам по себе тоже по желанию.
   const [tgUsername, setTgUsername] = useState('');
@@ -513,7 +546,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
         return;
       }
       // До чеканки NFT нативно готовим блокчейн-профиль под капотом
-      // (уточнение Виктора 2026-12-11): picture = ссылка картинки гифта,
+      // (уточнение владельца продукта 2026-12-11): picture = ссылка картинки гифта,
       // title = название NFT, category = NFT, description = «Паспорт этого
       // домена находится по ссылке» → ведёт на subdom. 3 text + 1 picture =
       // ровно 4 сообщения — лимит v3/v4-кошелька (см. AvatarSecretPage).
@@ -562,7 +595,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
     }
   };
 
-  // Гейт 10k Club (решение Виктора 2026-12-11): минт/запись возможны, только
+  // Гейт 10k Club (решение владельца продукта 2026-12-11): минт/запись возможны, только
   // если кошелёк TonConnect владеет доменом номера (ончейн-проверка владельца
   // в checkDomain — совпадение адреса с привязанным доменом из инпута).
   // Проверки владения самим REDO-гифтом СОЗНАТЕЛЬНО НЕТ: чужой редо можно —
@@ -663,7 +696,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
     <Box sx={{ maxWidth: 425, mx: 'auto', px: 2, pt: 1, pb: '180px' }}>
       {snackbar}
 
-      {/* Шапка блока (уточнение Виктора 2026-12-11): название GIFT + DNS,
+      {/* Шапка блока (уточнение владельца продукта 2026-12-11): название GIFT + DNS,
           ниже — возможности NFT аккуратным списком, не сплошным текстом,
           ещё ниже — рулетка визуалом в центре. Стиль заголовка — как у
           страницы блокчейн-профиля (monospace + accent + свечение). */}
@@ -707,13 +740,26 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
         ))}
       </Box>
 
-      {/* Три таба переключения режимов — НАД блоком с инпутом
-          (уточнение Виктора 2026-12-11): 10k Club / TOP HOLDERS / Свободный */}
-      <Box sx={{ display: 'flex', gap: 0.75, justifyContent: 'center', mb: 1.5, flexWrap: 'wrap' }}>
+      {/* Три таба режимов — НАД блоком с инпутом. Модерн-сегментед-контрол
+          (уточнение владельца продукта 2026-12-11: покрасивее, современней, побольше):
+          общий контейнер-карточка, крупные кнопки с иконкой над подписью,
+          активная — градиент + свечение + лёгкий scale, плавные переходы. */}
+      <Box
+        sx={{
+          display: 'flex',
+          gap: 0.5,
+          mb: 1.5,
+          p: 0.5,
+          borderRadius: '18px',
+          background: colors.cardBg,
+          border: `1px solid ${colors.border}`,
+          boxShadow: `0 2px 12px ${isDark ? 'rgba(0,0,0,0.4)' : 'rgba(0,0,0,0.06)'}`,
+        }}
+      >
         {([
-          { id: 'club' as const, label: '10k Club' },
-          { id: 'holders' as const, label: 'TOP HOLDERS' },
-          { id: 'free' as const, label: t('giftsModeFree') || 'Свободный' },
+          { id: 'club' as const, icon: '🎰', label: '10k Club' },
+          { id: 'holders' as const, icon: '🏆', label: 'TOP HOLDERS' },
+          { id: 'free' as const, icon: '🎨', label: t('giftsModeFree') || 'Свободный' },
         ]).map((m) => {
           const active = mode === m.id;
           return (
@@ -722,19 +768,36 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
               component="button"
               onClick={() => switchMode(m.id)}
               sx={{
-                border: `1px solid ${active ? 'transparent' : colors.border}`,
-                borderRadius: '20px',
-                px: 1.75,
-                py: 0.5,
-                fontSize: '12px',
-                fontWeight: 700,
+                flex: 1,
+                minWidth: 0,
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                gap: 0.25,
+                border: 'none',
+                borderRadius: '14px',
+                py: 1.25,
+                px: 1,
                 cursor: 'pointer',
-                background: active ? colors.accentGradient : colors.cardBg,
-                color: active ? (isDark ? '#000000' : '#FFFFFF') : colors.textSecondary,
-                transition: 'background 0.2s, color 0.2s',
+                background: active ? colors.accentGradient : 'transparent',
+                boxShadow: active ? `0 4px 16px ${colors.shadow}` : 'none',
+                transform: active ? 'scale(1.02)' : 'scale(1)',
+                transition: 'background 0.25s, box-shadow 0.25s, transform 0.25s',
+                '&:hover': active ? {} : { background: `${colors.accent}14` },
               }}
             >
-              {m.label}
+              <span style={{ fontSize: '18px', lineHeight: 1 }}>{m.icon}</span>
+              <span
+                style={{
+                  fontSize: '12.5px',
+                  fontWeight: 800,
+                  letterSpacing: '0.4px',
+                  whiteSpace: 'nowrap',
+                  color: active ? (isDark ? '#000000' : '#FFFFFF') : colors.textSecondary,
+                }}
+              >
+                {m.label}
+              </span>
             </Box>
           );
         })}
@@ -746,35 +809,69 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
             {t('giftsFreeIntro') ||
               'Выберите коллекцию гифтов и номер — создастся новый функциональный NFT: картинка подарка + возможности DNS-записей вашего домена (если вы им владеете).'}
           </Typography>
-          <select
-            value={freeCollection}
-            onChange={(e) => setFreeCollection(e.target.value)}
-            style={{ ...inputStyle, appearance: 'none' as const, cursor: 'pointer', marginBottom: '12px' }}
-          >
-            <option value="">{t('giftsPickCollection') || 'Коллекция гифтов…'}</option>
-            {GIFT_COLLECTIONS.map((c) => (
-              <option key={c.slug} value={c.slug}>
-                {c.name}
-              </option>
-            ))}
-          </select>
+          <Box sx={{ position: 'relative', mb: '12px', borderRadius: '12px', ...neonPulseSx(!freeCollection, colors) }}>
+            <select
+              value={freeCollection}
+              onChange={(e) => setFreeCollection(e.target.value)}
+              style={{ ...inputStyle, appearance: 'none' as const, cursor: 'pointer', border: 'none', marginBottom: 0, paddingRight: 36, width: '100%' }}
+            >
+              <option value="">{t('giftsPickCollection') || 'Коллекция гифтов…'}</option>
+              {GIFT_COLLECTIONS.map((c) => (
+                <option key={c.slug} value={c.slug}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+            <SelectChevron color={freeCollection ? colors.textSecondary : colors.accent} />
+          </Box>
           <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
-            <Input
-              placeholder={t('giftsNumberPlaceholder') || 'Номер 0000–9999'}
-              value={numberInput}
-              inputMode="numeric"
-              onChange={(e) => setNumberInput(e.target.value.replace(/\D/g, '').slice(0, 4))}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') handleFreeSubmit();
-              }}
-              style={{ ...inputStyle, flex: 1 }}
-            />
+            <Box sx={{ flex: 1, borderRadius: '12px', ...neonPulseSx(!!freeCollection && !numberInput, colors) }}>
+              <Input
+                placeholder={t('giftsNumberPlaceholder') || 'Номер 0000–9999'}
+                value={numberInput}
+                inputMode="numeric"
+                onChange={(e) => setNumberInput(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') handleFreeSubmit();
+                }}
+                style={{ ...inputStyle, border: 'none', marginBottom: 0 }}
+              />
+            </Box>
+            {/* Кнопка-лупа вместо текста «Показать» (фидбек 2026-12-11:
+                текст без паддингов выглядел дешево) — иконка search в духе
+                IndexPage, квадратная с паддингами, вровень с инпутом. */}
             <Button
-              sx={buttonSx}
               onClick={handleFreeSubmit}
               disabled={phase === 'loading' || !freeCollection || !/^\d{1,4}$/.test(numberInput)}
+              aria-label={t('giftsShow') || 'Показать'}
+              sx={{
+                ...buttonSx,
+                minWidth: 56,
+                width: 56,
+                height: 48,
+                px: 0,
+                py: 0,
+                borderRadius: '12px',
+                flexShrink: 0,
+              }}
             >
-              {phase === 'loading' ? '...' : t('giftsShow') || 'Показать'}
+              {phase === 'loading' ? (
+                '…'
+              ) : (
+                <svg
+                  width="22"
+                  height="22"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <circle cx="11" cy="11" r="7" />
+                  <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                </svg>
+              )}
             </Button>
           </Box>
         </Box>
@@ -786,16 +883,18 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
             'Введите номер — рулетка покажет ResistanceDog с этим номером. Кликните карточку: создастся новый функциональный NFT — картинка гифта + возможности DNS-записей вашего домена (если вы им владеете).'}
         </Typography>
         <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
-          <Input
-            placeholder={t('giftsNumberPlaceholder') || 'Номер 0000–9999'}
-            value={numberInput}
-            inputMode="numeric"
-            onChange={(e) => setNumberInput(e.target.value.replace(/\D/g, '').slice(0, 4))}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') handleSubmit();
-            }}
-            style={{ ...inputStyle, flex: 1 }}
-          />
+          <Box sx={{ flex: 1, borderRadius: '12px', ...neonPulseSx(!numberInput && !spinning && phase !== 'loading', colors) }}>
+            <Input
+              placeholder={t('giftsNumberPlaceholder') || 'Номер 0000–9999'}
+              value={numberInput}
+              inputMode="numeric"
+              onChange={(e) => setNumberInput(e.target.value.replace(/\D/g, '').slice(0, 4))}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') handleSubmit();
+              }}
+              style={{ ...inputStyle, border: 'none', marginBottom: 0 }}
+            />
+          </Box>
           <Button
             sx={buttonSx}
             onClick={handleSubmit}
@@ -963,7 +1062,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
 
       {selected && (
         <Box ref={selectedRef} style={cardStyle}>
-          {/* «Паспорт» финальной карточки (уточнение Виктора 2026-12-11):
+          {/* «Паспорт» финальной карточки (уточнение владельца продукта 2026-12-11):
               все шаги сразу списком «ключ: значение»; пройденный шаг —
               зелёная галочка; текущий инпут мигает неоном; будущие авто-
               значения — «???» (азарт), при «Создать НФТ» впечатываются
@@ -1008,19 +1107,11 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
               <>
                 <Box
                   sx={{
+                    position: 'relative',
                     flex: 1,
                     minWidth: 0,
                     borderRadius: '12px',
-                    border: `1px solid ${targetDomain ? colors.border : colors.accent}`,
-                    ...(targetDomain
-                      ? {}
-                      : {
-                          '@keyframes giftNeon': {
-                            '0%, 100%': { boxShadow: `0 0 3px ${colors.shadow}` },
-                            '50%': { boxShadow: `0 0 16px ${colors.shadow}` },
-                          },
-                          animation: 'giftNeon 1.2s ease-in-out infinite',
-                        }),
+                    ...neonPulseSx(!targetDomain, colors),
                   }}
                 >
                   <select
@@ -1029,7 +1120,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
                       const d = myDomains.find((x) => x.address === e.target.value);
                       setTargetDomain(d ?? null);
                     }}
-                    style={{ ...inputStyle, appearance: 'none' as const, cursor: 'pointer', border: 'none', marginBottom: 0 }}
+                    style={{ ...inputStyle, appearance: 'none' as const, cursor: 'pointer', border: 'none', marginBottom: 0, paddingRight: 36, width: '100%' }}
                   >
                     <option value="">{t('giftsPickDomain') || 'Выберите свой домен для аватара'}</option>
                     {myDomains.map((d) => (
@@ -1038,6 +1129,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
                       </option>
                     ))}
                   </select>
+                  <SelectChevron color={targetDomain ? colors.textSecondary : colors.accent} />
                 </Box>
                 {targetDomain && (
                   <span style={{ color: '#22C55E', fontSize: '16px', fontWeight: 700, flexShrink: 0 }}>✓</span>
@@ -1116,7 +1208,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
           )}
 
           {/* Telegram-профиль — ОПЦИОНАЛЬНЫЙ шаг: инпут юзернейма + чекбокс
-              «отключить» рядом (уточнение Виктора 2026-12-11). */}
+              «отключить» рядом (уточнение владельца продукта 2026-12-11). */}
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 0.5 }}>
             <Typography sx={{ fontFamily: 'monospace', fontSize: '13px', color: colors.textSecondary, minWidth: 92, flexShrink: 0 }}>
               {t('giftsStepTelegram') || 'Telegram'}:
@@ -1196,7 +1288,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
           ))}
 
           {/* Цена крупными цифрами — над кнопкой «Создать НФТ», в низу
-              итоговой карточки (уточнение Виктора 2026-12-11) */}
+              итоговой карточки (уточнение владельца продукта 2026-12-11) */}
           <Box sx={{ textAlign: 'center', my: 1.5 }}>
             <Typography
               sx={{
@@ -1251,7 +1343,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
       )}
 
       {/* Футер-дисклеймер: правила минта и повышение цены (уточнение
-          Виктора 2026-12-11) */}
+          владельца продукта 2026-12-11) */}
       <Box sx={{ mt: 2, px: 1 }}>
         <Typography sx={{ fontSize: '10px', color: colors.textSecondary, lineHeight: 1.5, textAlign: 'center' }}>
           {t('giftsMintDisclaimer') ||
