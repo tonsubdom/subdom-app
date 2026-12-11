@@ -261,6 +261,11 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
   // Слова (буквы, скоро), Свободный (любая коллекция), TOP HOLDERS (скоро).
   const [mode, setMode] = useState<'clubs' | 'words' | 'free' | 'holders'>('clubs');
   const [freeCollection, setFreeCollection] = useState('');
+  // Свободный — двухэтажный (решение владельца продукта 2026-12-11):
+  // «По номеру» = селект коллекции + случайный номер 1–9999 (под него
+  // webdom mint-диплинк); «По коллекциям» = инпут номера (как в Клубах),
+  // рулетка останавливается на случайной коллекции с этим номером.
+  const [freeSubTab, setFreeSubTab] = useState<'byNumber' | 'byCollection'>('byNumber');
   // Telegram-профиль — опциональный шаг (решение владельца продукта 2026-12-11):
   // галочка СТОИТ изначально, юзер может СНЯТЬ её и отключить шаг —
   // не заставляем деанониться. Юзернейм сам по себе тоже по желанию.
@@ -557,9 +562,10 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
   // целевой домен юзер выбирает пикером своих доменов ниже.
   // Общий список для спокойного спина и Турбо: гифты с ТЕМ ЖЕ номером из
   // разных коллекций (визуал), номер всегда совпадает с введённым.
-  // Существование фильтруем загрузкой превью.
-  const buildFreeGiftList = async (n: number, slug: string): Promise<{ found: GiftItem[]; idx: number } | null> => {
-    if (n < 1 || !GIFT_COLLECTIONS.some((c) => c.slug === slug)) return null;
+  // Существование фильтруем загрузкой превью. slug=null («По коллекциям»)
+  // — остановка на СЛУЧАЙНОЙ коллекции.
+  const buildFreeGiftList = async (n: number, slug: string | null): Promise<{ found: GiftItem[]; idx: number } | null> => {
+    if (n < 1 || (slug !== null && !GIFT_COLLECTIONS.some((c) => c.slug === slug))) return null;
     const candidates: GiftItem[] = GIFT_COLLECTIONS.map((c) => ({
       slug: c.slug,
       name: c.name,
@@ -570,12 +576,13 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
     }));
     const exists = await Promise.all(candidates.map((c) => probeImage(c.smallUrl)));
     const found = candidates.filter((_, i) => exists[i]);
-    const idx = found.findIndex((g) => g.slug === slug);
+    if (found.length === 0) return null;
+    const idx = slug === null ? Math.floor(Math.random() * found.length) : found.findIndex((g) => g.slug === slug);
     return idx < 0 ? null : { found, idx };
   };
 
   const handleFreeSubmit = async () => {
-    if (!freeCollection || !/^\d{1,4}$/.test(numberInput)) return;
+    if (!/^\d{1,4}$/.test(numberInput)) return;
     const n = parseInt(numberInput, 10);
     stopSpinAnimation();
     setNum(n);
@@ -585,8 +592,8 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
     resetReveal();
     setPhase('loading');
     setGifts([]);
-    track('gifts_free_submitted', { num: n, slug: freeCollection });
-    const built = await buildFreeGiftList(n, freeCollection);
+    track('gifts_free_submitted', { num: n });
+    const built = await buildFreeGiftList(n, null);
     if (!built) {
       setPhase('ready');
       return;
@@ -596,6 +603,77 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
     setPhase('ready');
     // rAF: лента должна отрендериться до старта спина (trackRef иначе null).
     requestAnimationFrame(() => spin(built.found, built.idx));
+  };
+
+  // «По номеру»: выбрана коллекция — выпадает СЛУЧАЙНЫЙ существующий
+  // номер 1–9999 (пробинг картинок батчами, тиражи коллекций неизвестны).
+  // Под выпавший номер — статус домена и webdom mint-диплинк с уже
+  // забитым значением (два направления: крутанул → купи домен → NFT).
+  const handleFreeByNumberSpin = async () => {
+    const col = GIFT_COLLECTIONS.find((c) => c.slug === freeCollection);
+    if (!col) return;
+    stopSpinAnimation();
+    setSelected(null);
+    setTargetDomain(null);
+    setDomainState(null);
+    resetReveal();
+    setPhase('loading');
+    setGifts([]);
+    setNum(null);
+    track('gifts_free_bynumber_started', { slug: freeCollection });
+    const foundNums: number[] = [];
+    const tried = new Set<number>();
+    for (let round = 0; round < 6 && foundNums.length < 7; round += 1) {
+      const batch: number[] = [];
+      while (batch.length < 10 && tried.size < 60) {
+        const n = 1 + Math.floor(Math.random() * 9999);
+        if (!tried.has(n)) {
+          tried.add(n);
+          batch.push(n);
+        }
+      }
+      const ok = await Promise.all(batch.map((n) => probeImage(giftImageUrl(col.slug, n, 'small'))));
+      batch.forEach((n, i) => {
+        if (ok[i]) foundNums.push(n);
+      });
+    }
+    if (foundNums.length === 0) {
+      setPhase('ready');
+      showSnackbar(t('giftsFreeNoNumber') || 'Не нашёл существующий номер в этой коллекции — попробуй ещё раз', 'error');
+      return;
+    }
+    const targetN = foundNums[0];
+    const items: GiftItem[] = foundNums.map((n) => ({
+      slug: col.slug,
+      name: col.name,
+      num: n,
+      smallUrl: giftImageUrl(col.slug, n, 'small'),
+      largeUrl: giftImageUrl(col.slug, n, 'large'),
+      tmeUrl: giftTelegramUrl(col.slug, n),
+    }));
+    const fillers = items.slice(1);
+    const list = [...fillers.slice(0, 3), items[0], ...fillers.slice(3)];
+    const idx = Math.min(3, list.length - 1);
+    setNum(targetN);
+    setGifts(list);
+    setSpinTargetIdx(idx);
+    checkDomain(targetN);
+    setPhase('ready');
+    requestAnimationFrame(() => spin(list, idx));
+  };
+
+  const switchFreeSubTab = (s: 'byNumber' | 'byCollection') => {
+    if (s === freeSubTab) return;
+    stopSpinAnimation();
+    setFreeSubTab(s);
+    setSelected(null);
+    setGifts([]);
+    setPhase('idle');
+    setNum(null);
+    setDomainState(null);
+    setTargetDomain(null);
+    resetReveal();
+    hapticSelection();
   };
 
   // ── Турбо: «поймай свою коллекцию» ─────────────────────────────────────
@@ -677,48 +755,29 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
     turboRafRef.current = requestAnimationFrame(step);
   };
 
-  const handleTurboStart = async () => {
-    if (!freeCollection || !/^\d{1,4}$/.test(numberInput)) return;
-    const n = parseInt(numberInput, 10);
+  // Педаль на рулетке: список уже загружен (лупа/спокойный спин) — Турбо
+  // переиспользует его без повторного пробинга. Цель — выбранная
+  // коллекция, если её гифт с этим номером есть в списке.
+  const handleTurboStart = () => {
+    if (mode !== 'free' || gifts.length < 2 || phase === 'loading') return;
+    // Цель — предрешённая остановка текущего спина: в «По номеру» это
+    // выпавший номер, в «По коллекциям» — случайная коллекция.
+    const targetIdx = spinTargetIdx;
     stopSpinAnimation();
-    setNum(n);
     setSelected(null);
-    setTargetDomain(null);
-    setDomainState(null);
     resetReveal();
-    setPhase('loading');
-    setGifts([]);
     turboAttemptsRef.current = TURBO_ATTEMPTS;
     setTurboAttempts(TURBO_ATTEMPTS);
-    track('gifts_turbo_started', { num: n, slug: freeCollection });
-    const built = await buildFreeGiftList(n, freeCollection);
-    if (!built) {
-      setPhase('ready');
-      return;
-    }
-    setGifts(built.found);
-    setSpinTargetIdx(built.idx);
-    // Одна коллекция в списке — ловить нечего: обычный спокойный спин.
-    if (built.found.length < 2) {
-      setPhase('ready');
-      requestAnimationFrame(() => spin(built.found, built.idx));
-      return;
-    }
-    turboListRef.current = { list: built.found, targetIdx: built.idx };
-    turboPosRef.current = 0;
+    turboListRef.current = { list: gifts, targetIdx };
+    turboPosRef.current = trackRef.current?.scrollLeft ?? 0;
     turboSpeedRef.current = TURBO_BASE_SPEED;
     lastTickIdxRef.current = -1;
     setPhase('spinning');
     setTurboActive(true);
     hapticImpact('medium');
-    // rAF: лента должна отрендериться до старта (trackRef иначе null).
-    requestAnimationFrame(() => {
-      const el = trackRef.current;
-      if (!el || !turboListRef.current) return;
-      el.scrollLeft = 0;
-      turboLastTsRef.current = performance.now();
-      turboRafRef.current = requestAnimationFrame(turboTick);
-    });
+    track('gifts_turbo_started', { num: gifts[targetIdx].num, slug: gifts[targetIdx].slug });
+    turboLastTsRef.current = performance.now();
+    turboRafRef.current = requestAnimationFrame(turboTick);
   };
 
   // Зажал = разгон; отпустил = попытка. Попадание = карточка выбранной
@@ -764,9 +823,9 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
   };
 
   const handleSelect = (g: GiftItem) => {
-    // В 10k Club филлеры с чужими номерами не выбираются — остановка
-    // предрешена на введённом номере (без путаницы «домен N ↔ гифт M»).
-    if (mode === 'clubs' && num !== null && g.num !== num) return;
+    // В 10k Club и «По номеру» филлеры с чужими номерами не выбираются —
+    // остановка предрешена (без путаницы «домен N ↔ гифт M»).
+    if ((mode === 'clubs' || (mode === 'free' && freeSubTab === 'byNumber')) && num !== null && g.num !== num) return;
     stopSpinAnimation();
     setSelected(g);
     setPhase('stopped');
@@ -950,6 +1009,9 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
   };
 
   const spinning = phase === 'spinning';
+  // Педаль Турбо: неактивна, пока рулетка не запущена (фидбек владельца
+  // продукта 2026-12-11); во время вращения — горит красным и пульсирует.
+  const turboPedalReady = mode === 'free' && gifts.length >= 2 && phase !== 'loading' && phase !== 'idle';
   const canSave =
     !!selected &&
     !saving &&
@@ -1024,8 +1086,8 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
       >
         {([
           { id: 'clubs' as const, icon: '🎰', label: t('giftsModeClubs') || 'Клубы' },
-          { id: 'words' as const, icon: '🔤', label: t('giftsModeWords') || 'Слова' },
           { id: 'free' as const, icon: '🎨', label: t('giftsModeFree') || 'Свободный' },
+          { id: 'words' as const, icon: '🔤', label: t('giftsModeWords') || 'Слова' },
           { id: 'holders' as const, icon: '🏆', label: 'TOP HOLDERS' },
         ]).map((m) => {
           const active = mode === m.id;
@@ -1122,109 +1184,157 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
 
       {mode === 'free' && (
         <Box style={cardStyle}>
-          <Typography sx={{ fontSize: '13px', color: colors.textSecondary, mb: 1.5, lineHeight: 1.5 }}>
-            {t('giftsFreeIntro') ||
-              'Выберите коллекцию гифтов и номер — создастся новый функциональный NFT: картинка подарка + возможности DNS-записей вашего домена (если вы им владеете).'}
-          </Typography>
-          <Box sx={{ position: 'relative', mb: '12px', borderRadius: '12px', ...neonPulseSx(!freeCollection, colors) }}>
-            <select
-              value={freeCollection}
-              onChange={(e) => setFreeCollection(e.target.value)}
-              style={{ ...inputStyle, appearance: 'none' as const, cursor: 'pointer', border: 'none', marginBottom: 0, paddingRight: 36, width: '100%' }}
-            >
-              <option value="">{t('giftsPickCollection') || 'Коллекция гифтов…'}</option>
-              {GIFT_COLLECTIONS.map((c) => (
-                <option key={c.slug} value={c.slug}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
-            <SelectChevron color={freeCollection ? colors.textSecondary : colors.accent} />
-          </Box>
-          <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 1.5 }}>
-            <Box sx={{ width: '100%', maxWidth: 220, borderRadius: '14px', ...neonPulseSx(!!freeCollection && !numberInput, colors) }}>
-              <Input
-                placeholder={t('giftsNumberPlaceholder') || 'Номер 0000–9999'}
-                value={numberInput}
-                inputMode="numeric"
-                onChange={(e) => setNumberInput(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') handleFreeSubmit();
+          {/* Двухэтажный Свободный (решение владельца продукта 2026-12-11):
+              «По номеру» — селект коллекции, выпадает случайный номер;
+              «По коллекциям» — инпут номера, случайная коллекция.
+              Названия под-вкладок — как продиктовано владельцем продукта. */}
+          <Box sx={{ display: 'flex', gap: 0.75, justifyContent: 'center', mb: 1.5 }}>
+            {([
+              { id: 'byNumber' as const, label: t('giftsFreeByNumber') || 'По номеру' },
+              { id: 'byCollection' as const, label: t('giftsFreeByCollection') || 'По коллекциям' },
+            ]).map((st) => (
+              <Box
+                key={st.id}
+                component="button"
+                onClick={() => switchFreeSubTab(st.id)}
+                sx={{
+                  border: `1px solid ${freeSubTab === st.id ? 'transparent' : colors.border}`,
+                  borderRadius: '20px',
+                  px: 2.5,
+                  py: 0.75,
+                  fontSize: '13px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  background: freeSubTab === st.id ? colors.accentGradient : colors.cardBg,
+                  color: freeSubTab === st.id ? (isDark ? '#000000' : '#FFFFFF') : colors.textSecondary,
+                  boxShadow: freeSubTab === st.id ? `0 2px 10px ${colors.shadow}` : 'none',
                 }}
-                style={{ ...inputStyle, border: 'none', marginBottom: 0, fontSize: '22px', fontFamily: 'monospace', fontWeight: 700, textAlign: 'center', letterSpacing: '3px', padding: '14px 16px' }}
-              />
-            </Box>
-            {/* Кнопка-лупа вместо текста «Показать» (фидбек 2026-12-11:
-                текст без паддингов выглядел дешево) — иконка search в духе
-                IndexPage, квадратная с паддингами, вровень с инпутом. */}
-            <Button
-              onClick={handleFreeSubmit}
-              disabled={phase === 'loading' || !freeCollection || !/^\d{1,4}$/.test(numberInput)}
-              aria-label={t('giftsShow') || 'Показать'}
-              sx={{
-                ...buttonSx,
-                minWidth: 56,
-                width: 56,
-                height: 48,
-                px: 0,
-                py: 0,
-                borderRadius: '12px',
-                flexShrink: 0,
-              }}
-            >
-              {phase === 'loading' ? (
-                '…'
-              ) : (
-                <svg
-                  width="22"
-                  height="22"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <circle cx="11" cy="11" r="7" />
-                  <line x1="21" y1="21" x2="16.65" y2="16.65" />
-                </svg>
-              )}
-            </Button>
+              >
+                {st.label}
+              </Box>
+            ))}
           </Box>
-          {/* Турбо (идея владельца продукта 2026-12-11, «поймай свою
-              коллекцию»): первое нажатие = старт бесконечной крутки,
-              дальше зажал = разгон, отпустил в огненной зоне = попытка. */}
-          <Button
-            onPointerDown={handleTurboPointerDown}
-            onPointerUp={handleTurboRelease}
-            onPointerCancel={handleTurboRelease}
-            disabled={
-              phase === 'loading' ||
-              (spinning && !turboActive) ||
-              (!turboActive && (!freeCollection || !/^\d{1,4}$/.test(numberInput)))
-            }
-            sx={{
-              ...buttonSx,
-              mt: 1.5,
-              width: '100%',
-              py: 1.25,
-              fontSize: '15px',
-              background: turboHolding
-                ? 'linear-gradient(135deg, #FF3D00 0%, #FFD700 100%)'
-                : 'linear-gradient(135deg, #FF6B00 0%, #FF9E00 100%)',
-              color: '#000000',
-              boxShadow: turboActive ? '0 0 18px rgba(255,107,0,0.65)' : '0 4px 14px rgba(255,107,0,0.35)',
-              transform: turboHolding ? 'scale(1.03)' : 'scale(1)',
-              transition: 'transform 0.15s, box-shadow 0.2s',
-              touchAction: 'none',
-              userSelect: 'none',
-              '&.Mui-disabled': { background: colors.border, color: colors.textSecondary, boxShadow: 'none' },
-            }}
-          >
-            {turboActive
-              ? `🔥 ${turboHolding ? (t('giftsTurboRelease') || 'Отпускай!') : (t('giftsTurboHold') || 'Держи и отпусти в момент')} · ${turboAttempts}/${TURBO_ATTEMPTS}`
-              : `🔥 ${t('giftsTurbo') || 'Турбо'} · ${TURBO_ATTEMPTS}/${TURBO_ATTEMPTS}`}
-          </Button>
+          {freeSubTab === 'byNumber' ? (
+            <>
+              <Typography sx={{ fontSize: '13px', color: colors.textSecondary, mb: 1.5, lineHeight: 1.5 }}>
+                {t('giftsFreeByNumberIntro') ||
+                  'Выбери коллекцию — выпадет случайный номер (1–9999). Под него можно сразу заминтить домен на webdom и сделать гифто-домен NFT.'}
+              </Typography>
+              <Box sx={{ position: 'relative', mb: '12px', borderRadius: '12px', ...neonPulseSx(!freeCollection, colors) }}>
+                <select
+                  value={freeCollection}
+                  onChange={(e) => setFreeCollection(e.target.value)}
+                  style={{ ...inputStyle, appearance: 'none' as const, cursor: 'pointer', border: 'none', marginBottom: 0, paddingRight: 36, width: '100%' }}
+                >
+                  <option value="">{t('giftsPickCollection') || 'Коллекция гифтов…'}</option>
+                  {GIFT_COLLECTIONS.map((c) => (
+                    <option key={c.slug} value={c.slug}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+                <SelectChevron color={freeCollection ? colors.textSecondary : colors.accent} />
+              </Box>
+              <Box sx={{ display: 'flex', justifyContent: 'center' }}>
+                <Button
+                  onClick={handleFreeByNumberSpin}
+                  disabled={phase === 'loading' || !freeCollection}
+                  sx={{ ...buttonSx, px: 4, py: 1.25, fontSize: '15px', minWidth: 180 }}
+                >
+                  {phase === 'loading' ? '...' : t('giftsSpin') || 'Крутить'}
+                </Button>
+              </Box>
+            </>
+          ) : (
+            <>
+              <Typography sx={{ fontSize: '13px', color: colors.textSecondary, mb: 1.5, lineHeight: 1.5 }}>
+                {t('giftsFreeIntro') ||
+                  'Введи номер — рулетка остановится на случайной коллекции с этим номером. Создай NFT: картинка подарка + возможности DNS-записей твоего домена.'}
+              </Typography>
+              {/* Лимиты номеров как в Клубах (10k активен, 100k/1m — по заполнению) */}
+              <Box sx={{ display: 'flex', gap: 0.75, justifyContent: 'center', mb: 1.5 }}>
+                {([
+                  { id: '10k', label: '10k', enabled: true },
+                  { id: '100k', label: '100k 🔒', enabled: false },
+                  { id: '1m', label: '1m 🔒', enabled: false },
+                ]).map((tier) => (
+                  <Box
+                    key={tier.id}
+                    component="button"
+                    disabled={!tier.enabled}
+                    sx={{
+                      border: `1px solid ${tier.enabled ? 'transparent' : colors.border}`,
+                      borderRadius: '20px',
+                      px: 2.5,
+                      py: 0.75,
+                      fontSize: '13px',
+                      fontWeight: 800,
+                      cursor: tier.enabled ? 'pointer' : 'not-allowed',
+                      opacity: tier.enabled ? 1 : 0.55,
+                      background: tier.enabled ? colors.accentGradient : colors.cardBg,
+                      color: tier.enabled ? (isDark ? '#000000' : '#FFFFFF') : colors.textSecondary,
+                      boxShadow: tier.enabled ? `0 2px 10px ${colors.shadow}` : 'none',
+                    }}
+                  >
+                    {tier.label}
+                  </Box>
+                ))}
+              </Box>
+              <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 1.5 }}>
+                <Box sx={{ width: '100%', maxWidth: 220, borderRadius: '14px', ...neonPulseSx(!numberInput, colors) }}>
+                  <Input
+                    placeholder={t('giftsNumberPlaceholder') || 'Номер 0000–9999'}
+                    value={numberInput}
+                    inputMode="numeric"
+                    onChange={(e) => setNumberInput(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') handleFreeSubmit();
+                    }}
+                    style={{ ...inputStyle, border: 'none', marginBottom: 0, fontSize: '22px', fontFamily: 'monospace', fontWeight: 700, textAlign: 'center', letterSpacing: '3px', padding: '14px 16px' }}
+                  />
+                </Box>
+                {/* Кнопка-лупа вместо текста «Показать» (фидбек 2026-12-11:
+                    текст без паддингов выглядел дешево) — иконка search в духе
+                    IndexPage, квадратная с паддингами, вровень с инпутом. */}
+                <Button
+                  onClick={handleFreeSubmit}
+                  disabled={phase === 'loading' || !/^\d{1,4}$/.test(numberInput)}
+                  aria-label={t('giftsShow') || 'Показать'}
+                  sx={{
+                    ...buttonSx,
+                    minWidth: 56,
+                    width: 56,
+                    height: 48,
+                    px: 0,
+                    py: 0,
+                    borderRadius: '12px',
+                    flexShrink: 0,
+                  }}
+                >
+                  {phase === 'loading' ? (
+                    '…'
+                  ) : (
+                    <svg
+                      width="22"
+                      height="22"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <circle cx="11" cy="11" r="7" />
+                      <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                    </svg>
+                  )}
+                </Button>
+              </Box>
+            </>
+          )}
+          {/* Подсказка Турбо; сама кнопка-«педаль» — НА рулетке в углу
+              ленты (фидбек владельца продукта 2026-12-11: не в блоке
+              инпутов, а наложенной на полоску, как педаль). */}
           <Typography sx={{ fontSize: '10.5px', color: colors.textSecondary, textAlign: 'center', mt: 0.75, lineHeight: 1.4 }}>
             {t('giftsTurboHint') ||
               'Зажми и отпусти, когда твоя коллекция в огненной зоне по центру. Все 5 промахов → случайная коллекция с тем же номером.'}
@@ -1351,7 +1461,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
         </Alert>
       )}
 
-      {gifts.length > 0 && (mode === 'clubs' || mode === 'free') && (
+      {(mode === 'free' || (gifts.length > 0 && mode === 'clubs')) && (
         <Box ref={rouletteRef} style={{ ...cardStyle, padding: '12px 0', position: 'relative', overflow: 'hidden' }}>
           {/* Указатель рулетки — по центру, карточка под ним после остановки */}
           <Box sx={{ textAlign: 'center', color: colors.accent, fontSize: '16px', lineHeight: 1, mb: 0.5 }}>
@@ -1410,6 +1520,28 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
               />
             </>
           )}
+          {/* Во время Турбо — что ловить: номер («По номеру») или коллекция
+              («По коллекциям»). Цель предрешена, но без подсказки не прицелиться. */}
+          {turboActive && gifts[spinTargetIdx] && (
+            <Box
+              sx={{
+                position: 'absolute',
+                top: 8,
+                right: 10,
+                zIndex: 3,
+                fontSize: '11px',
+                fontWeight: 800,
+                color: '#FF6B00',
+                background: isDark ? 'rgba(0,0,0,0.65)' : 'rgba(255,255,255,0.85)',
+                px: 1,
+                py: 0.25,
+                borderRadius: '8px',
+                pointerEvents: 'none',
+              }}
+            >
+              🎯 {freeSubTab === 'byNumber' ? `#${String(gifts[spinTargetIdx].num).padStart(4, '0')}` : gifts[spinTargetIdx].name}
+            </Box>
+          )}
           <Box
             ref={trackRef}
             sx={{
@@ -1419,22 +1551,30 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
               scrollSnapType: spinning ? 'none' : 'x proximity',
               px: '16px',
               pb: 1,
+              // Пустая лента в Свободном до запуска: место под педаль,
+              // чтобы она не обрезалась overflow:hidden карточки.
+              minHeight: gifts.length === 0 ? CARD_W + 30 : undefined,
               scrollbarWidth: 'none',
               '&::-webkit-scrollbar': { display: 'none' },
             }}
           >
             {Array.from({ length: TRACK_REPEAT }).flatMap((_, rep) =>
               gifts.map((g) => {
-                const isSelected = selected?.slug === g.slug;
+                // Ключ с номером: в Клубах/«По номеру» все карточки одного
+                // slug — без номера ключи дублируются. Подпись: там же
+                // важен номер, в «По коллекциям» — название коллекции.
+                const isSelected = selected?.slug === g.slug && selected?.num === g.num;
+                const byNum = mode === 'clubs' || (mode === 'free' && freeSubTab === 'byNumber');
+                const locked = byNum && num !== null && g.num !== num;
                 return (
                   <Box
-                    key={`${rep}-${g.slug}`}
+                    key={`${rep}-${g.slug}-${g.num}`}
                     onClick={() => handleSelect(g)}
                     sx={{
                       width: CARD_W,
                       flexShrink: 0,
                       scrollSnapAlign: 'center',
-                      cursor: mode === 'clubs' && num !== null && g.num !== num ? 'default' : 'pointer',
+                      cursor: locked ? 'default' : 'pointer',
                       borderRadius: '12px',
                       border: `2px solid ${isSelected ? colors.accent : colors.border}`,
                       boxShadow: isSelected ? `0 0 12px ${colors.shadow}` : 'none',
@@ -1461,13 +1601,73 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
                         textOverflow: 'ellipsis',
                       }}
                     >
-                      {g.name}
+                      {byNum ? `#${String(g.num).padStart(4, '0')}` : g.name}
                     </Typography>
                   </Box>
                 );
               })
             )}
           </Box>
+          {/* Педаль Турбо — наложена в угол ленты (фидбек владельца
+              продукта 2026-12-11: не в блоке инпутов, а на самой
+              рулетке, как педаль). Зажал = разгон, отпустил = попытка.
+              До запуска рулетки — неактивна; при вращении — красная
+              пульсация, привлекающая внимание. */}
+          {mode === 'free' && (
+            <Box
+              component="button"
+              onPointerDown={handleTurboPointerDown}
+              onPointerUp={handleTurboRelease}
+              onPointerCancel={handleTurboRelease}
+              disabled={!turboPedalReady}
+              aria-label={t('giftsTurbo') || 'Турбо'}
+              sx={{
+                position: 'absolute',
+                right: 10,
+                bottom: 10,
+                zIndex: 3,
+                width: 68,
+                height: 68,
+                borderRadius: '50%',
+                border: 'none',
+                cursor: 'pointer',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 0.25,
+                background: turboHolding
+                  ? 'linear-gradient(135deg, #FF3D00 0%, #FFD700 100%)'
+                  : turboPedalReady && spinning
+                    ? 'linear-gradient(135deg, #FF1744 0%, #FF6B00 100%)'
+                    : 'linear-gradient(135deg, #FF6B00 0%, #FF9E00 100%)',
+                color: '#000000',
+                boxShadow: turboActive ? '0 0 22px rgba(255,107,0,0.8)' : '0 4px 14px rgba(255,107,0,0.4)',
+                transform: turboHolding ? 'scale(1.08)' : 'scale(1)',
+                transition: 'transform 0.15s, box-shadow 0.2s',
+                touchAction: 'none',
+                userSelect: 'none',
+                animation: turboPedalReady && spinning ? 'turboPedalPulse 0.9s ease-in-out infinite' : 'none',
+                '@keyframes turboPedalPulse': {
+                  '0%, 100%': { boxShadow: '0 0 8px rgba(255,23,68,0.45)', filter: 'brightness(1)' },
+                  '50%': { boxShadow: '0 0 26px rgba(255,23,68,0.95)', filter: 'brightness(1.22)' },
+                },
+                '&:disabled': {
+                  background: colors.border,
+                  color: colors.textSecondary,
+                  boxShadow: 'none',
+                  cursor: 'default',
+                  animation: 'none',
+                  filter: 'none',
+                },
+              }}
+            >
+              <span style={{ fontSize: 22, lineHeight: 1 }}>🔥</span>
+              <span style={{ fontSize: 10, fontWeight: 800, lineHeight: 1.1 }}>
+                {turboActive ? `${turboAttempts}/${TURBO_ATTEMPTS}` : t('giftsTurbo') || 'Турбо'}
+              </span>
+            </Box>
+          )}
           {phase === 'stopped' && (
             <Box sx={{ textAlign: 'center', mt: 1 }}>
               <Button size="small" sx={{ ...buttonSx, fontSize: '12px' }} onClick={() => spin(gifts, spinTargetIdx)}>
@@ -1521,7 +1721,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
                 <Typography sx={{ fontSize: '13px', color: colors.text, flex: 1 }}>{num}.ton</Typography>
                 <span style={{ color: '#22C55E', fontSize: '16px', fontWeight: 700 }}>✓</span>
               </>
-            ) : mode === 'free' ? (
+            ) : mode === 'free' && freeSubTab === 'byCollection' ? (
               <>
                 <Box
                   sx={{
