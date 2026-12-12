@@ -1,0 +1,2 @@
+const int workchain                    = 0;
+const int min_tons_for_storage         = 50000000;   ;; 0.05 TON — неснижаемый остаток итема/коллекции

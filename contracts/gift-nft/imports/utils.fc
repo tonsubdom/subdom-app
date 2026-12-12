@@ -1,0 +1,39 @@
+#include "constants.fc";
+#include "err-codes.fc";
+#include "op-codes.fc";
+#include "stdlib.fc";
+
+int mod(int x, int y)                  asm "MOD";
+int muldiv(int a, int b, int c)        asm "MULDIV";
+
+() force_chain(slice addr) impure {
+    (int wc, _) = parse_std_addr(addr);
+    throw_unless(err::incorrect_workchain, wc == workchain);
+}
+
+cell pack_item_data(int index) {
+    return begin_cell()
+        .store_uint(index, 256)
+        .store_slice(my_address())
+        .end_cell();
+}
+
+cell calculate_nft_item_state_init(int item_index, cell item_code) {
+    cell data = pack_item_data(item_index);
+    return begin_cell()
+        .store_uint(0, 2)
+        .store_dict(item_code)
+        .store_dict(data)
+        .store_uint(0, 1)
+        .end_cell();
+}
+
+slice calculate_nft_item_address(int wc, cell state_init) {
+    int hash = cell_hash(state_init);
+    return begin_cell()
+        .store_uint(4, 3)
+        .store_int(wc, 8)
+        .store_uint(hash, 256)
+        .end_cell()
+        .begin_parse();
+}

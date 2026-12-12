@@ -1,0 +1,8 @@
+const int err::incorrect_workchain     = 333;
+
+const int err::access_denied           = 401;
+const int err::low_balance             = 402;
+
+const int err::mint_price_too_low      = 204;
+
+const int err::unknown_op_code         = 65535;
