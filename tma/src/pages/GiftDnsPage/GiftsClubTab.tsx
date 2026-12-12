@@ -34,6 +34,11 @@ import { sanitizeGiftLottie, stripGiftBackdrop } from '@/utils/giftLottie';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { useTonWallet, useTonConnectUI } from '@tonconnect/ui-react';
 import { buildOwnerDnsTextPayloads, buildOwnerPicturePayload, resolveDomainNftAddress } from '@/services/ownerMetaService';
+import { useDispatch, useSelector } from 'react-redux';
+import { fetchNfts } from '@/store/nft/actions';
+import { selectAllNfts, selectWalletAddress } from '@/store/nft/nftReducer';
+import type { AppDispatch } from '@/store/store';
+import type { RootState } from '@/store/rootReducer';
 import { GIFT_COLLECTIONS, giftImageUrl, giftTelegramUrl } from '@/data/giftCollections';
 import tgLogo from '/src/pages/ManageDomainPage/img/tg_logo.svg';
 
@@ -310,7 +315,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
   const { t } = useLanguage();
   const wallet = useTonWallet();
   const [tonConnectUI] = useTonConnectUI();
-  const { proxyCollections, sbtCollections, ensureData, isLoading: blockchainLoading } = useBlockchainItems();
+  const { proxyCollections, sbtCollections, ensureData } = useBlockchainItems();
 
   // Режимы блока «Gift+DNS» (структура 2026-12-11): Клубы (цифры, под-табы
   // 10k/100k/1m — активен только 10k, остальные откроются по заполнению),
@@ -328,8 +333,6 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
   const [tgUsername, setTgUsername] = useState('');
   const [tgEnabled, setTgEnabled] = useState(true);
   // 10k Club — один шаг без инпута (решение 2026-12-11): номер берётся из
-  // привязанного 4н домена кошелька; если его нет — подсказка заминтить.
-  const [noClubDomain, setNoClubDomain] = useState(false);
   const [numberInput, setNumberInput] = useState(initialNumber ?? '');
   const [num, setNum] = useState<number | null>(null);
   const [phase, setPhase] = useState<Phase>('idle');
@@ -377,6 +380,30 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
   // Свои домены для вливания аватара, если домен номера занят не юзером —
   // тот же фильтр по creator_address/owner_address, что в AvatarSecretPage
   // (tutorialUserDomains) и ProfileWidget.getUserZones.
+  // DNS-домены аккаунта (4н из webdom и прочие .ton NFT) в платформенных
+  // коллекциях НЕ лежат — гейт Клубов ложно говорил «нет домена» при полном
+  // портфеле (баг 2026-12-12). Переиспользуем готовый механизм «Менеджера
+  // записей»: fetchNfts (toncenter, платный ключ, пагинация) собирает ВСЕ
+  // NFT аккаунта в store/nft, имена DNS-доменов — в content.domain.
+  const dispatch = useDispatch<AppDispatch>();
+  const nftStoreWallet = useSelector(selectWalletAddress);
+  const allNfts = useSelector((state: RootState) => selectAllNfts(state, isTestnet));
+  useEffect(() => {
+    const addr = wallet?.account?.address;
+    if (!addr) return;
+    if ((nftStoreWallet || '').toLowerCase() !== addr.toLowerCase()) {
+      dispatch(fetchNfts({ walletAddress: addr, isTestnet }));
+    }
+  }, [wallet?.account?.address, nftStoreWallet, dispatch, isTestnet]);
+
+  const walletDnsDomains = useMemo(
+    () =>
+      allNfts
+        .map((n) => ({ name: String(n.dns || n.title || '').toLowerCase(), address: n.address }))
+        .filter((d) => /^[a-z0-9-]+\.ton$/.test(d.name)),
+    [allNfts]
+  );
+
   const myDomains = useMemo(() => {
     const myAddress = wallet?.account?.address;
     if (!myAddress) return [];
@@ -388,14 +415,10 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
           name: cleanZoneDisplayName(col.name || '').toLowerCase(),
           address: col.address as string,
         }));
-    return [...fromCollections(proxyCollections), ...fromCollections(sbtCollections)];
-  }, [wallet?.account?.address, proxyCollections, sbtCollections]);
-
-  // Свежий портфель для асинхронных путей: диплинк-эффект (deps []) вызывает
-  // loadNumber из замыкания первого рендера, где myDomains ещё [] — ref
-  // даёт актуальные данные на момент чтения (ревью f1).
-  const myDomainsRef = useRef(myDomains);
-  myDomainsRef.current = myDomains;
+    const platform = [...fromCollections(proxyCollections), ...fromCollections(sbtCollections)];
+    const seen = new Set(platform.map((d) => d.name));
+    return [...platform, ...walletDnsDomains.filter((d) => !seen.has(d.name))];
+  }, [wallet?.account?.address, proxyCollections, sbtCollections, walletDnsDomains]);
 
   // Страница Gift+DNS — самостоятельная (в т.ч. вход по диплинку): сама
   // подключаемся к УЖЕ существующему сбору списка при подключении кошелька
@@ -565,13 +588,11 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
         setPhase('ready');
         return;
       }
-      // Визуал крутки: филлеры — СЛУЧАЙНЫЕ номера REDO «по всем» 1–9999
-      // (поправка владельца продукта 2026-12-12), кроме целевого и других
-      // 4н доменов портфеля — чтобы не казалось, что остановится на них.
-      // Портфель читаем через ref: диплинк-эффект вызывает loadNumber из
-      // замыкания первого рендера (ревью f1). Фолбэк — витринные номера.
-      const ownedNums = new Set(clubDomainsOf(myDomainsRef.current).map((d) => parseInt(d.name, 10)));
-      const exclude = new Set<number>([n, ...ownedNums]);
+      // Филлеры — ЛЮБЫЕ существующие номера «по всем» 1–9999; исключён
+      // только целевой (не дублировать карточку). Модель владельца
+      // продукта 2026-12-12: выпасть может любой номер; свои номера
+      // больше не прячем из ленты.
+      const exclude = new Set<number>([n]);
       let fillerNums = await probeRandomGiftNums(CLUB_COLLECTION_SLUG, 7, exclude, {
         rounds: 1,
         batchSize: 24,
@@ -580,7 +601,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
       if (fillerNums.length < 3) {
         fillerNums = [
           ...fillerNums,
-          ...SHOWCASE_NUMS.filter((x) => x !== n && !ownedNums.has(x) && !fillerNums.includes(x)),
+          ...SHOWCASE_NUMS.filter((x) => x !== n && !fillerNums.includes(x)),
         ].slice(0, 7);
       }
       const fillers: GiftItem[] = fillerNums.map((x) => ({
@@ -613,36 +634,39 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 10k Club: один шаг — «Крутить». Гейт (поправка владельца продукта
-  // 2026-12-12): проверяем наличие ХОТЯ БЫ ОДНОГО 4н домена в портфеле;
-  // рулетка крутится по всем номерам, а останавливается СЛУЧАЙНО на одном
-  // из имеющихся. Нет домена — подсказка заминтить свой номер (рулетка
-  // завлекает и тех, у кого 4н доменов ещё нет).
+  // 10k Club: один шаг — «Крутить» (модель владельца продукта 2026-12-12,
+  // финальная): выпасть может ЛЮБОЙ существующий номер. У владельца 4н
+  // доменов остановка — случайно на одном из СВОИХ (с живой картинкой),
+  // дальше путь минта NFT с этим REDO. Без 4н доменов рулетка завлекает:
+  // падает случайный существующий номер, а паспорт предлагает купить
+  // ИМЕННО его на webdom (диплинк с номером + рефералка).
   const handleClubSpin = async () => {
     if (!wallet) {
       showSnackbar(t('walletNotConnected') || 'Подключите кошелёк', 'error');
       return;
     }
     const clubDomains = clubDomainsOf(myDomains);
-    if (clubDomains.length === 0) {
-      // Список ещё грузится — не показываем ложную модалку «нет домена».
-      if (blockchainLoading) {
-        showSnackbar(t('giftsWalletLoading') || 'Данные кошелька ещё загружаются — попробуй через пару секунд', 'error');
+    let n: number;
+    if (clubDomains.length > 0) {
+      const nums = clubDomains.map((d) => parseInt(d.name.split('.')[0], 10));
+      // Рандомим только среди доменов с ЖИВЫМ REDO-изображением: иначе
+      // спин abort'ился на мёртвом номере вместо рулетки.
+      const alive = await Promise.all(nums.map((x) => probeImage(giftImageUrl(CLUB_COLLECTION_SLUG, x, 'small'))));
+      const liveNums = nums.filter((_, i) => alive[i]);
+      const pool = liveNums.length > 0 ? liveNums : nums;
+      n = pool[Math.floor(Math.random() * pool.length)];
+    } else {
+      const found = await probeRandomGiftNums(CLUB_COLLECTION_SLUG, 1, new Set<number>(), {
+        rounds: 6,
+        batchSize: 10,
+        drawCap: 60,
+      });
+      if (found.length === 0) {
+        showSnackbar(t('giftsFreeNoNumber') || 'Не нашёл существующий номер в этой коллекции — попробуй ещё раз', 'error');
         return;
       }
-      setNoClubDomain(true);
-      hapticNotification('error');
-      return;
+      n = found[0];
     }
-    setNoClubDomain(false);
-    // Рандомим только среди доменов с ЖИВЫМ REDO-изображением (ревью f2):
-    // иначе случайный выбор мог попасть на мёртвый номер и abort'ить спин.
-    // Если живых нет — прежний исход (loadNumber покажет «не найдено»).
-    const nums = clubDomains.map((d) => parseInt(d.name.split('.')[0], 10));
-    const alive = await Promise.all(nums.map((x) => probeImage(giftImageUrl(CLUB_COLLECTION_SLUG, x, 'small'))));
-    const liveNums = nums.filter((_, i) => alive[i]);
-    const pool = liveNums.length > 0 ? liveNums : nums;
-    const n = pool[Math.floor(Math.random() * pool.length)];
     setNumberInput(String(n).padStart(4, '0'));
     loadNumber(n);
   };
@@ -1151,7 +1175,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
           {
             // Аватар — lottie Plush Pepe «Pepemint» (#1579): зелёная стоковая
             // пепа с сердцем (выбор владельца продукта 2026-12-12).
-            icon: <HeaderLottie url={FEATURE_AVATAR_LOTTIE_URL} fallbackSrc={giftImageUrl('plushpepe', 1579, 'small')} size={30} />,
+            icon: <HeaderLottie url={FEATURE_AVATAR_LOTTIE_URL} fallbackSrc={giftImageUrl('plushpepe', 1579, 'small')} size={48} />,
             text: t('giftsFeatureAvatar') || 'Аватар NFT — новый NFT берёт картинку гифта',
           },
           {
@@ -1170,7 +1194,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
           },
           {
             // Сайт — тот же BigYears «First website», что справа от DNS в шапке и в карточке «Каталог .ton-сайтов».
-            icon: <HeaderLottie url={HEADER_DNS_LOTTIE_URL} fallbackSrc={giftImageUrl('bigyear', 7470, 'small')} size={30} />,
+            icon: <HeaderLottie url={HEADER_DNS_LOTTIE_URL} fallbackSrc={giftImageUrl('bigyear', 7470, 'small')} size={48} />,
             text: t('giftsFeatureSite') || 'Сайт — tonsite на твоём домене',
           },
           {
@@ -1184,12 +1208,15 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
           },
           {
             // Кнопки на маркетплейсе — lottie Input Key «Verification» (#76017).
-            icon: <HeaderLottie url={FEATURE_BUTTONS_LOTTIE_URL} fallbackSrc={giftImageUrl('inputkey', 76017, 'small')} size={30} />,
+            icon: <HeaderLottie url={FEATURE_BUTTONS_LOTTIE_URL} fallbackSrc={giftImageUrl('inputkey', 76017, 'small')} size={48} />,
             text: t('giftsFeatureButtons') || 'Кнопки на маркетплейсе — все возможности в одном NFT',
           },
         ].map((f, i) => (
           <Box key={i} sx={{ display: 'flex', alignItems: 'center', gap: 1.25, py: 0.5 }}>
-            <Box sx={{ width: 30, height: 30, flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+            {/* overflow visible: модель гифта занимает ~60% канваса 512×512,
+                поэтому lottie рендерим крупнее бокса — визуально вровень
+                с эмодзи/svg (фидбек 2026-12-12 «выглядят меньше остальных»). */}
+            <Box sx={{ width: 30, height: 30, flexShrink: 0, overflow: 'visible', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
               {f.icon}
             </Box>
             <Typography sx={{ fontSize: '12px', color: colors.textSecondary, lineHeight: '18px' }}>
@@ -1489,25 +1516,6 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
           >
             {phase === 'loading' ? '...' : t('giftsSpin') || 'Крутить'}
           </Button>
-          {noClubDomain && (
-            <Alert severity="info" sx={{ fontSize: '12px', width: '100%' }}>
-              <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-                <span>
-                  {t('giftsNoClubDomain') ||
-                    'У вас нет 4-значного домена. Чтобы крутить 10k Club, заминтите свой номер — рулетка остановится на нём.'}
-                </span>
-                <Button
-                  size="small"
-                  href={`https://webdom.market/mint${WEBDOM_REFERRAL_CODE ? `?r=${encodeURIComponent(WEBDOM_REFERRAL_CODE)}` : ''}`}
-                  target="_blank"
-                  rel="noreferrer noopener"
-                  sx={{ ...buttonSx, alignSelf: 'flex-start', fontSize: '12px' }}
-                >
-                  {t('giftsMintDomainWebdom') || 'Заминтить домен на webdom'} ↗
-                </Button>
-              </Box>
-            </Alert>
-          )}
         </Box>
       </Box>
 
