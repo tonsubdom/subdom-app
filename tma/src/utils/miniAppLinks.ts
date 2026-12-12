@@ -178,6 +178,17 @@ export class MiniAppLinkGenerator {
   }
 
   /**
+   * Ссылка на страницу Gift+DNS (гифто-домен) — для постов и вшивания
+   * в субдомены. num — опциональный номер гифта/4н домена (1–9999):
+   * рулетка сразу крутится с этим номером.
+   */
+  static generateGiftDnsLink(num?: number): string {
+    const params: Record<string, string> = {};
+    if (num !== undefined && num >= 1 && num <= 9999) params.num = String(num);
+    return this.generateTelegramDeeplink('/gift-dns', params);
+  }
+
+  /**
    * Генерирует ссылку для аукциона (роут 3)
    * Используется для нового аукциона или новой ставки
    * @param zoneName - имя зоны
@@ -321,6 +332,8 @@ export const MiniAppLinks = {
   siteBuilder: (domain: string) => MiniAppLinkGenerator.generateSiteBuilderLink(domain),
 
   market: () => MiniAppLinkGenerator.generateMarketLink(),
+
+  giftDns: (num?: number) => MiniAppLinkGenerator.generateGiftDnsLink(num),
   
   auction: (zone: string, subdomain: string) => 
     MiniAppLinkGenerator.generateAuctionLink(zone, subdomain),

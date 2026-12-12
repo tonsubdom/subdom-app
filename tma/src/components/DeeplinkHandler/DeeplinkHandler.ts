@@ -164,6 +164,16 @@ const DeeplinkHandler: React.FC = () => {
           const queryString = queryParams.toString();
           navigate(`/avatar-secret${queryString ? `?${queryString}` : ''}`);
 
+        } else if (route === '/gift-dns') {
+          // Страница Gift+DNS (гифто-домен) — ссылка для постов/субдоменов
+          // (generateGiftDnsLink). num — опциональный номер гифта/4н домена:
+          // GiftsClubTab читает ?num= и сразу крутит рулетку с этим номером
+          // (без скролла страницы — шапка не обрезается).
+          const queryParams = new URLSearchParams();
+          if (params.num) queryParams.set('num', params.num);
+          const queryString = queryParams.toString();
+          navigate(`/gift-dns${queryString ? `?${queryString}` : ''}`);
+
         } else if (route === '/hall-of-shame') {
           // Кнопка "Кибербезопасность" в боте (см. DeeplinkUtils.
           // generateHallOfShameLink на бэкенде) — без параметров, страница
