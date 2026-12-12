@@ -42,3 +42,20 @@ export function sanitizeGiftLottie<T>(data: T): T {
   }
   return data;
 }
+
+// В lottie гифтов запечён фон: верхнеуровневые слои 'Background' (сплошной
+// цвет) и 'Pattern' (узор backdrop). По фидбеку владельца продукта
+// (2026-12-12) должны остаться сами модельки анимированными поверх фона
+// страницы — снимаем эти два слоя (Gift и Color Icon остаются). Имена
+// слоёв стабильны во всех проверенных файлах (redo7777/bigyear7470/
+// plushpepe1579/inputkey76017).
+export function stripGiftBackdrop<T>(data: T): T {
+  const root = data as { layers?: unknown };
+  if (!root || typeof root !== 'object' || !Array.isArray(root.layers)) return data;
+  root.layers = root.layers.filter((l) => {
+    if (!l || typeof l !== 'object') return true;
+    const nm = (l as { nm?: string }).nm;
+    return nm !== 'Background' && nm !== 'Pattern';
+  });
+  return data;
+}

@@ -30,7 +30,7 @@ import { convertUserFriendlyToRaw, getNftOwnerAddress, resolveAddressToDomain } 
 import { TransactionService } from '@/services/transactionService';
 import { track } from '@/utils/analytics';
 import { hapticImpact, hapticNotification, hapticSelection } from '@/utils/haptics';
-import { sanitizeGiftLottie } from '@/utils/giftLottie';
+import { sanitizeGiftLottie, stripGiftBackdrop } from '@/utils/giftLottie';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { useTonWallet, useTonConnectUI } from '@tonconnect/ui-react';
 import { buildOwnerDnsTextPayloads, buildOwnerPicturePayload, resolveDomainNftAddress } from '@/services/ownerMetaService';
@@ -150,11 +150,14 @@ const scrollToRef = (ref: { current: HTMLDivElement | null }) => {
 const HEADER_REDO_LOTTIE_URL = 'https://nft.fragment.com/gift/resistancedog-7777.lottie.json';
 const HEADER_DNS_LOTTIE_URL = 'https://nft.fragment.com/gift/bigyear-7470.lottie.json';
 // Иконки списка возможностей — НЕ стоковые эмодзи (поправка владельца
-// продукта 2026-12-12): Аватар — lottie Plush Pepe «Pink Galaxy» (#4,
-// сразу понятно, что аватар из подарка); Сайт — тот же BigYears
-// «First website»; Блокчейн-профиль — lottie Input Key «Verification» (#76017).
-const FEATURE_AVATAR_LOTTIE_URL = 'https://nft.fragment.com/gift/plushpepe-4.lottie.json';
-const FEATURE_PROFILE_LOTTIE_URL = 'https://nft.fragment.com/gift/inputkey-76017.lottie.json';
+// продукта 2026-12-12): Аватар — lottie Plush Pepe «Pepemint» (#1579,
+// зелёная стоковая пепа с сердцем — выбор владельца продукта); Сайт —
+// BigYears «First website»; Кнопки на маркетплейсе — lottie Input Key
+// «Verification» (#76017). Фон гифтов снимается (stripGiftBackdrop) —
+// модельки анимируются поверх фона страницы; размеры увеличены для
+// читаемости (фидбек 2026-12-12).
+const FEATURE_AVATAR_LOTTIE_URL = 'https://nft.fragment.com/gift/plushpepe-1579.lottie.json';
+const FEATURE_BUTTONS_LOTTIE_URL = 'https://nft.fragment.com/gift/inputkey-76017.lottie.json';
 const headerLottieCache: Record<string, object> = {};
 const headerLottiePromises: Record<string, Promise<object>> = {};
 
@@ -164,7 +167,7 @@ function loadHeaderLottie(url: string): Promise<object> {
     headerLottiePromises[url] = fetch(url)
       .then((res) => res.json())
       .then((data) => {
-        const clean = sanitizeGiftLottie(data);
+        const clean = stripGiftBackdrop(sanitizeGiftLottie(data));
         headerLottieCache[url] = clean;
         return clean;
       });
@@ -307,7 +310,7 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
   const { t } = useLanguage();
   const wallet = useTonWallet();
   const [tonConnectUI] = useTonConnectUI();
-  const { proxyCollections, sbtCollections } = useBlockchainItems();
+  const { proxyCollections, sbtCollections, ensureData, isLoading: blockchainLoading } = useBlockchainItems();
 
   // Режимы блока «Gift+DNS» (структура 2026-12-11): Клубы (цифры, под-табы
   // 10k/100k/1m — активен только 10k, остальные откроются по заполнению),
@@ -393,6 +396,17 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
   // даёт актуальные данные на момент чтения (ревью f1).
   const myDomainsRef = useRef(myDomains);
   myDomainsRef.current = myDomains;
+
+  // Страница Gift+DNS — самостоятельная (в т.ч. вход по диплинку): сама
+  // подключаемся к УЖЕ существующему сбору списка при подключении кошелька
+  // (ensureData — single-flight, повторные вызовы ждут тот же обход).
+  // Без этого на прямом заходе коллекции пусты и гейт Клубов ложно
+  // показывал «нет домена» при полном портфеле (баг 2026-12-12).
+  useEffect(() => {
+    ensureData().catch(() => {
+      /* ошибка загрузки не блокирует страницу — гейт покажет подсказку */
+    });
+  }, [ensureData]);
 
   const stopSpinAnimation = useCallback(() => {
     if (spinRafRef.current !== null) {
@@ -611,6 +625,11 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
     }
     const clubDomains = clubDomainsOf(myDomains);
     if (clubDomains.length === 0) {
+      // Список ещё грузится — не показываем ложную модалку «нет домена».
+      if (blockchainLoading) {
+        showSnackbar(t('giftsWalletLoading') || 'Данные кошелька ещё загружаются — попробуй через пару секунд', 'error');
+        return;
+      }
       setNoClubDomain(true);
       hapticNotification('error');
       return;
@@ -1103,8 +1122,10 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
           ещё ниже — рулетка визуалом в центре. Стиль заголовка — как у
           страницы блокчейн-профиля (monospace + accent + свечение). */}
       <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 1.25, mb: 1.5 }}>
-        <Box sx={{ background: '#000000', borderRadius: '10px', p: '3px', display: 'flex', border: `1px solid ${colors.border}` }}>
-          <HeaderLottie url={HEADER_REDO_LOTTIE_URL} fallbackSrc={giftImageUrl('resistancedog', 7777, 'small')} size={30} />
+        {/* Фон гифтов снят (stripGiftBackdrop) — модельки поверх фона
+            страницы, без чёрных подложек (фидбек 2026-12-12); размер 40. */}
+        <Box sx={{ display: 'flex' }}>
+          <HeaderLottie url={HEADER_REDO_LOTTIE_URL} fallbackSrc={giftImageUrl('resistancedog', 7777, 'small')} size={40} />
         </Box>
         <Typography
           sx={{
@@ -1118,8 +1139,8 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
         >
           GIFT + DNS
         </Typography>
-        <Box sx={{ background: '#000000', borderRadius: '10px', p: '3px', display: 'flex', border: `1px solid ${colors.border}` }}>
-          <HeaderLottie url={HEADER_DNS_LOTTIE_URL} fallbackSrc={giftImageUrl('bigyear', 7470, 'small')} size={30} />
+        <Box sx={{ display: 'flex' }}>
+          <HeaderLottie url={HEADER_DNS_LOTTIE_URL} fallbackSrc={giftImageUrl('bigyear', 7470, 'small')} size={40} />
         </Box>
       </Box>
 
@@ -1128,45 +1149,47 @@ export const GiftsClubTab: React.FC<GiftsClubTabProps> = ({ isTestnet, isDark, c
       <Box style={{ ...cardStyle, padding: '10px 16px' }}>
         {[
           {
-            // Аватар — lottie Plush Pepe «Pink Galaxy»: сразу понятно, что аватар из подарка.
-            icon: <HeaderLottie url={FEATURE_AVATAR_LOTTIE_URL} fallbackSrc={giftImageUrl('plushpepe', 4, 'small')} size={18} />,
+            // Аватар — lottie Plush Pepe «Pepemint» (#1579): зелёная стоковая
+            // пепа с сердцем (выбор владельца продукта 2026-12-12).
+            icon: <HeaderLottie url={FEATURE_AVATAR_LOTTIE_URL} fallbackSrc={giftImageUrl('plushpepe', 1579, 'small')} size={30} />,
             text: t('giftsFeatureAvatar') || 'Аватар NFT — новый NFT берёт картинку гифта',
           },
           {
             // Telegram-профиль — настоящий логотип Telegram (тот же svg, что в ManageDomainPage), не эмодзи-самолётик.
-            icon: <img src={tgLogo} alt="" style={{ width: 18, height: 18, objectFit: 'contain' }} />,
+            icon: <img src={tgLogo} alt="" style={{ width: 30, height: 30, objectFit: 'contain' }} />,
             text: t('giftsFeatureTelegram') || 'Telegram-профиль — редирект на ваш аккаунт в Telegram (по желанию)',
           },
           {
-            // Блокчейн-профиль — lottie Input Key «Verification».
-            icon: <HeaderLottie url={FEATURE_PROFILE_LOTTIE_URL} fallbackSrc={giftImageUrl('inputkey', 76017, 'small')} size={18} />,
+            // Блокчейн-профиль — прежняя иконка 🪪 (Input Key переехал в «Кнопки», фидбек 2026-12-12).
+            icon: <span style={{ fontSize: '22px', lineHeight: '30px' }}>🪪</span>,
             text: t('giftsFeatureProfile') || 'Блокчейн-профиль — имя, описание, категория ончейн',
           },
           {
-            icon: <span style={{ fontSize: '14px', lineHeight: '18px' }}>💸</span>,
+            icon: <span style={{ fontSize: '22px', lineHeight: '30px' }}>💸</span>,
             text: t('giftsFeatureTransfer') || 'Перевод — диплинк в кошелёк с забитым адресатом',
           },
           {
             // Сайт — тот же BigYears «First website», что справа от DNS в шапке и в карточке «Каталог .ton-сайтов».
-            icon: <HeaderLottie url={HEADER_DNS_LOTTIE_URL} fallbackSrc={giftImageUrl('bigyear', 7470, 'small')} size={18} />,
+            icon: <HeaderLottie url={HEADER_DNS_LOTTIE_URL} fallbackSrc={giftImageUrl('bigyear', 7470, 'small')} size={30} />,
             text: t('giftsFeatureSite') || 'Сайт — tonsite на твоём домене',
           },
           {
             // Торрент — папка в палитре карточки «Создать торрент» IndexPage.
             icon: (
-              <svg width="18" height="18" viewBox="0 0 24 24" fill={isDark ? '#FFA500' : '#2563EB'} aria-hidden>
+              <svg width="30" height="30" viewBox="0 0 24 24" fill={isDark ? '#FFA500' : '#2563EB'} aria-hidden>
                 <path d="M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2z" />
               </svg>
             ),
             text: t('giftsFeatureTorrent') || 'Торрент — файлы в TON Storage по диплинку',
           },
           {
-            icon: <span style={{ fontSize: '14px', lineHeight: '18px' }}>🔘</span>,
+            // Кнопки на маркетплейсе — lottie Input Key «Verification» (#76017).
+            icon: <HeaderLottie url={FEATURE_BUTTONS_LOTTIE_URL} fallbackSrc={giftImageUrl('inputkey', 76017, 'small')} size={30} />,
             text: t('giftsFeatureButtons') || 'Кнопки на маркетплейсе — все возможности в одном NFT',
           },
         ].map((f, i) => (
-          <Box key={i} sx={{ display: 'flex', alignItems: 'flex-start', gap: 1, py: 0.25 }}>
-            <Box sx={{ width: 18, height: 18, flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+          <Box key={i} sx={{ display: 'flex', alignItems: 'center', gap: 1.25, py: 0.5 }}>
+            <Box sx={{ width: 30, height: 30, flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
               {f.icon}
             </Box>
             <Typography sx={{ fontSize: '12px', color: colors.textSecondary, lineHeight: '18px' }}>
