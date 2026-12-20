@@ -1172,4 +1172,7 @@ failedToCalculateNFTAddress: 'NFT पता गणना विफल',
   marketSeller: 'विक्रेता',
   marketBuy: 'खरीदें',
   bulkSaleInSet: 'प्रति सेट अधिकतम',
+  marketSetSearchPlaceholder: 'सेट खोजें...',
+  marketNothingFound: 'कुछ नहीं मिला',
+  marketCancelSale: 'बिक्री रद्द करें',
 };

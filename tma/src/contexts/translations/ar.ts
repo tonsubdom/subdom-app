@@ -1172,4 +1172,7 @@ failedToCalculateNFTAddress: 'فشل في حساب عنوان NFT',
   marketSeller: 'البائع',
   marketBuy: 'شراء',
   bulkSaleInSet: 'الحد الأقصى',
+  marketSetSearchPlaceholder: 'البحث في المجموعات...',
+  marketNothingFound: 'لم يتم العثور على شيء',
+  marketCancelSale: 'إلغاء البيع',
 };

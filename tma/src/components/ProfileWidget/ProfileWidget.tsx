@@ -6796,9 +6796,12 @@ const ProfileWidget: React.FC = () => {
             </p>
             <button
               onClick={() => {
+                const q = saleSuccess.listingId
+                  ? (saleSuccess.kind === 'bulk' ? `?set=${saleSuccess.listingId}` : `?sale=${saleSuccess.listingId}`)
+                  : '';
                 setSaleSuccess(null);
                 setIsExpanded(false);
-                setTimeout(() => navigateHash(`/#/market`), 300);
+                setTimeout(() => navigateHash(`/#/market${q}`), 300);
               }}
               style={{ display: "block", width: "100%", padding: "12px", borderRadius: "10px", border: `1px solid ${colors.primary}`, background: "transparent", color: colors.primary, fontSize: "14px", fontWeight: 700, cursor: "pointer", marginBottom: "10px" }}
             >

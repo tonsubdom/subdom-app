@@ -1170,4 +1170,7 @@ failedToCalculateNFTAddress: '计算NFT地址失败',
   marketSeller: '卖家',
   marketBuy: '购买',
   bulkSaleInSet: '每套最多',
+  marketSetSearchPlaceholder: '搜索合集...',
+  marketNothingFound: '未找到',
+  marketCancelSale: '取消出售',
 }

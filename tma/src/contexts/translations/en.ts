@@ -1237,4 +1237,7 @@ itemFoundSuccessfully: 'Item found successfully',
   marketSeller: 'Seller',
   marketBuy: 'Buy',
   bulkSaleInSet: 'Up to',
+  marketSetSearchPlaceholder: 'Search sets...',
+  marketNothingFound: 'Nothing found',
+  marketCancelSale: 'Cancel sale',
 }

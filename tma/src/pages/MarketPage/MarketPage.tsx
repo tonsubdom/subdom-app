@@ -6,6 +6,7 @@ import { useLanguage } from '@/contexts/LanguageContext';
 import { useTheme } from '@/contexts/ThemeContext';
 import { useTonWallet } from '@tonconnect/ui-react';
 import { useLaunchParams } from '@telegram-apps/sdk-react';
+import { useSearchParams } from 'react-router-dom';
 import { MiniAppLinkGenerator } from '@/utils/miniAppLinks';
 import { Address } from "@ton/core";
 
@@ -332,6 +333,7 @@ const MarketPage: React.FC = () => {
   
   // Добавляем launchParams для deeplink
   const launchParams = useLaunchParams();
+  const [searchParams] = useSearchParams();
   const tutorial = useTutorial();
 
   // Состояния
@@ -449,6 +451,22 @@ const MarketPage: React.FC = () => {
       }
     }
   }, [launchParams.startParam]);
+
+  // In-app переход из модалки успеха продажи (/market?set=<id> / ?sale=<id>):
+  // открыть нужный под-таб (Наборы/Соло) и подсветить листинг (п.1 доработок).
+  useEffect(() => {
+    const set = searchParams.get('set');
+    const sale = searchParams.get('sale');
+    if (!set && !sale) return;
+    setActiveTab('subdomains');
+    if (set) {
+      setSubdomainsSubTab('sets');
+      setSaleHighlightId(Number(set));
+    } else if (sale) {
+      setSubdomainsSubTab('solo');
+      setSaleHighlightId(Number(sale));
+    }
+  }, [searchParams]);
 
   // Дефолтная сортировка "самые короткие сверху" зависит от вкладки — на
   // "Субдомены" короче субдомен ценнее, на "NFT-обёртки" короче сама зона.

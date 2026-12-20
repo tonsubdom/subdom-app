@@ -1162,4 +1162,7 @@ failedToCalculateNFTAddress: 'Errore calcolo indirizzo NFT',
   marketSeller: 'Venditore',
   marketBuy: 'Compra',
   bulkSaleInSet: 'Fino a',
+  marketSetSearchPlaceholder: 'Cerca set...',
+  marketNothingFound: 'Nessun risultato',
+  marketCancelSale: 'Annulla vendita',
 };

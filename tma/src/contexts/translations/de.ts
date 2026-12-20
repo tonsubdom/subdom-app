@@ -1181,4 +1181,7 @@ failedToCalculateNFTAddress: 'NFT-Adresse konnte nicht berechnet werden',
   marketSeller: 'Verkäufer',
   marketBuy: 'Kaufen',
   bulkSaleInSet: 'Bis zu',
+  marketSetSearchPlaceholder: 'Sets suchen...',
+  marketNothingFound: 'Nichts gefunden',
+  marketCancelSale: 'Verkauf abbrechen',
 };

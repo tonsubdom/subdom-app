@@ -4153,11 +4153,14 @@ ${$.hintSubdomainSale}
   }
 
   // --- ПРОДАЖА НАБОРА (bulk-sale) ---
-  async sendPublicBulkSaleNotification(name: string, seller: string, price: number, itemCount: number, listingId: number, isTestnet: boolean = true): Promise<boolean> {
+  async sendPublicBulkSaleNotification(name: string, seller: string, price: number, itemCount: number, listingId: number, isTestnet: boolean = true, itemNames: string[] = []): Promise<boolean> {
     try {
       const network = this.formatNetwork(isTestnet);
       const miniAppLink = DeeplinkUtils.generateMarketSetLink(listingId);
       const inlineKeyboard = [[{ text: LANG.ru.btnViewInMarket, url: miniAppLink }]];
+      const itemsList = itemNames.length
+        ? '\n' + itemNames.map((n) => `• <code>${n}</code>`).join('\n')
+        : '';
 
       return await this.sendGroupNotification(async (lang) => {
         const $ = LANG[lang as 'ru' | 'en'] || LANG.ru;
@@ -4166,7 +4169,7 @@ ${$.bulkSaleCreated}
 
 ${network}
 ${$.fieldSetName}: <code>${name}</code>
-${$.fieldItemCount}: ${itemCount}
+${$.fieldItemCount}: ${itemCount}${itemsList}
 ${$.fieldOwner}: ${await this.formatTonviewerLink(seller, isTestnet)}
 ${$.fieldPrice}: ${price} GRAM
 

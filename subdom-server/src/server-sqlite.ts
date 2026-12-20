@@ -6279,8 +6279,10 @@ async function sweepSaleListings(): Promise<void> {
           const upd = db.prepare(`UPDATE bulk_sale_listings SET status = 'active', updatedAt = CURRENT_TIMESTAMP WHERE id = ? AND status = 'pending' RETURNING *`).get(row.id) as any;
           if (upd && telegramBot && telegramBot.sendPublicBulkSaleNotification) {
             let itemCount = 0;
+            let itemNames: string[] = [];
             try { itemCount = (JSON.parse(upd.itemAddresses) as string[]).length; } catch { itemCount = 0; }
-            telegramBot.sendPublicBulkSaleNotification(upd.name, upd.sellerAddress, upd.priceTon, itemCount, upd.id, isTestnet)
+            try { const n = JSON.parse(upd.itemNames); if (Array.isArray(n)) itemNames = n; } catch { itemNames = []; }
+            telegramBot.sendPublicBulkSaleNotification(upd.name, upd.sellerAddress, upd.priceTon, itemCount, upd.id, isTestnet, itemNames)
               .catch((e) => console.error('❌ notify bulk sale:', e));
           }
         } else if (status === 2) {

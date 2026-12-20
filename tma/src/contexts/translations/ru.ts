@@ -1389,4 +1389,7 @@ itemFoundSuccessfully: 'Элемент успешно найден',
   marketSeller: 'Продавец',
   marketBuy: 'Купить',
   bulkSaleInSet: 'В наборе до',
+  marketSetSearchPlaceholder: 'Поиск набора...',
+  marketNothingFound: 'Ничего не найдено',
+  marketCancelSale: 'Отменить продажу',
 }
