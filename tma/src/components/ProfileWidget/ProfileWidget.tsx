@@ -3726,27 +3726,42 @@ const ProfileWidget: React.FC = () => {
     return n;
   };
 
-  // Подтверждение деплоя sale-контракта НАПРЯМУЮ по get_sale_data (контракт
-  // отвечает = задеплоен). hop-2 toncenter для no-op деплоя с пустым телом
-  // может не находиться и UI виснет (живой баг 2026-12-20: контракт задеплоен,
-  // но «Отправка 0/3» стоит, итемы не доставляются, набор не появляется).
-  const waitForSaleDeploy = async (saleAddress: string, timeoutMs = 45000): Promise<boolean> => {
+  // Подтверждение sale-сделки НАПРЯМУЮ по get_sale_data (не hop-2 toncenter,
+  // который виснет на no-op деплое и доставке итемов — живой баг 2026-12-20).
+  // status: single stack[4], bulk stack[3]; 0=сбор/ждёт, 1=выставлен, 2=продан,
+  // 3=отменён. readSaleStatus — один вызов; waitForSaleStatus — поллинг до target.
+  const readSaleStatus = async (saleAddress: string, kind: "single" | "bulk"): Promise<number | null> => {
     const apiBase = import.meta.env.VITE_API_BASE_URL || "";
     const network = isTestnet ? "testnet" : "mainnet";
+    try {
+      const resp = await fetch(`${apiBase}/api/toncenter-proxy/${network}/api/v3/runGetMethod`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ address: saleAddress, method: "get_sale_data", stack: [] }),
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!resp.ok) {
+        console.warn('[sale] get_sale_data HTTP', resp.status, saleAddress);
+        return null;
+      }
+      const data = await resp.json();
+      const entry = data?.stack?.[kind === "single" ? 4 : 3];
+      const val = entry?.num ?? entry?.value;
+      console.log('[sale] get_sale_data', kind, saleAddress, 'status raw:', val, 'stack len:', data?.stack?.length);
+      if (val == null) return null;
+      return parseInt(String(val), 16);
+    } catch {
+      return null;
+    }
+  };
+
+  const waitForSaleStatus = async (
+    saleAddress: string, kind: "single" | "bulk", target: number, timeoutMs = 90000
+  ): Promise<boolean> => {
     const start = Date.now();
     while (Date.now() - start < timeoutMs) {
-      try {
-        const resp = await fetch(`${apiBase}/api/toncenter-proxy/${network}/api/v3/runGetMethod`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ address: saleAddress, method: "get_sale_data", stack: [] }),
-          signal: AbortSignal.timeout(8000),
-        });
-        if (resp.ok) {
-          const data = await resp.json();
-          if (data?.stack?.length) return true;
-        }
-      } catch { /* поллим дальше */ }
+      const s = await readSaleStatus(saleAddress, kind);
+      if (s === target) return true;
       await new Promise((r) => setTimeout(r, 3000));
     }
     return false;
@@ -3792,9 +3807,9 @@ const ProfileWidget: React.FC = () => {
         throw new Error(sendResult.error || t("saleTxNotConfirmed") || "Транзакция не подтверждена");
       }
       // Деплой+листинг в одной транзакции; подтверждаем напрямую по
-      // get_sale_data (контракт отвечает = задеплоен), а не hop-2 toncenter.
-      const deployed = await waitForSaleDeploy(saleAddress);
-      if (!deployed) {
+      // get_sale_data: status 1 = NFT доставлен и листинг активен (не hop-2).
+      const listed = await waitForSaleStatus(saleAddress, "single", 1);
+      if (!listed) {
         throw new Error(t("saleTxNotConfirmed") || "Транзакция не подтверждена");
       }
       setSaleSuccess({
@@ -3876,10 +3891,9 @@ const ProfileWidget: React.FC = () => {
       if (!deployResult.success) {
         throw new Error(deployResult.error || t("saleTxNotConfirmed") || "Транзакция не подтверждена");
       }
-      // Подтверждаем деплой напрямую по get_sale_data (hop-2 для no-op деплоя
-      // может не находиться — живой баг). Контракт отвечает = задеплоен.
-      const deployed = await waitForSaleDeploy(saleAddress);
-      console.log('[bulk-sale] deploy confirmed via get_sale_data:', deployed);
+      // Деплой подтверждаем по get_sale_data: status 0 = контракт создан (сбор).
+      const deployed = await waitForSaleStatus(saleAddress, "bulk", 0);
+      console.log('[bulk-sale] deploy confirmed (status 0):', deployed);
       if (!deployed) {
         throw new Error(t("saleTxNotConfirmed") || "Транзакция не подтверждена");
       }
@@ -3889,13 +3903,15 @@ const ProfileWidget: React.FC = () => {
       let delivered = 0;
       for (let i = 0; i < listTx.messages.length; i += chunkSize) {
         const chunk = listTx.messages.slice(i, i + chunkSize);
+        // fire-and-forget: hop-2 виснет и на доставке итемов; исполнение
+        // подтверждаем финальным поллингом get_sale_data (status 1) ниже.
         const sendResult = await TransactionService.sendTransaction(
           tonConnectUI,
           { validUntil: listTx.validUntil, messages: chunk },
-          { network: isTestnet ? "testnet" : "mainnet", verifyBlockchain: true, action: "subdomain_bulk_sale_list" }
+          { network: isTestnet ? "testnet" : "mainnet", verifyBlockchain: false, action: "subdomain_bulk_sale_list" }
         );
-        console.log('[bulk-sale] chunk', i / chunkSize, 'result:', sendResult.success, sendResult.confirmedInBlock, sendResult.error);
-        if (!sendResult.success || !sendResult.confirmedInBlock) {
+        console.log('[bulk-sale] chunk', i / chunkSize, 'sent:', sendResult.success, sendResult.error);
+        if (!sendResult.success) {
           throw new Error(sendResult.error || t("saleTxNotConfirmed") || "Транзакция не подтверждена");
         }
         chunk.forEach((m) => {
@@ -3904,6 +3920,13 @@ const ProfileWidget: React.FC = () => {
         });
         delivered += chunk.length;
         setBulkSaleProgress({ done: delivered, total: itemAddresses.length });
+      }
+
+      // Все итемы отправлены — ждём ончейн status 1 (received == total).
+      const listed = await waitForSaleStatus(saleAddress, "bulk", 1);
+      console.log('[bulk-sale] all items received (status 1):', listed);
+      if (!listed) {
+        throw new Error(t("saleTxNotConfirmed") || "Транзакция не подтверждена");
       }
 
       setSaleSuccess({ name, price, listingId: created?.data?.id, kind: "bulk", count: itemAddresses.length });
