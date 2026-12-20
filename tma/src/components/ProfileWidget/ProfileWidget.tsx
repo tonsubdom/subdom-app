@@ -3726,6 +3726,32 @@ const ProfileWidget: React.FC = () => {
     return n;
   };
 
+  // Подтверждение деплоя sale-контракта НАПРЯМУЮ по get_sale_data (контракт
+  // отвечает = задеплоен). hop-2 toncenter для no-op деплоя с пустым телом
+  // может не находиться и UI виснет (живой баг 2026-12-20: контракт задеплоен,
+  // но «Отправка 0/3» стоит, итемы не доставляются, набор не появляется).
+  const waitForSaleDeploy = async (saleAddress: string, timeoutMs = 45000): Promise<boolean> => {
+    const apiBase = import.meta.env.VITE_API_BASE_URL || "";
+    const network = isTestnet ? "testnet" : "mainnet";
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      try {
+        const resp = await fetch(`${apiBase}/api/toncenter-proxy/${network}/api/v3/runGetMethod`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ address: saleAddress, method: "get_sale_data", stack: [] }),
+          signal: AbortSignal.timeout(8000),
+        });
+        if (resp.ok) {
+          const data = await resp.json();
+          if (data?.stack?.length) return true;
+        }
+      } catch { /* поллим дальше */ }
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+    return false;
+  };
+
   const handleSingleSaleList = async () => {
     if (!saleModalSubdomain || !address) return;
     const price = parseSalePrice(salePriceInput);
@@ -3760,10 +3786,16 @@ const ProfileWidget: React.FC = () => {
       });
       const txResponse = buildSingleSaleDeployAndList(config, isTestnet);
       const sendResult = await TransactionService.sendTransaction(tonConnectUI, txResponse, {
-        network: isTestnet ? "testnet" : "mainnet", verifyBlockchain: true, action: "subdomain_sale_list",
+        network: isTestnet ? "testnet" : "mainnet", verifyBlockchain: false, action: "subdomain_sale_list",
       });
-      if (!sendResult.success || !sendResult.confirmedInBlock) {
+      if (!sendResult.success) {
         throw new Error(sendResult.error || t("saleTxNotConfirmed") || "Транзакция не подтверждена");
+      }
+      // Деплой+листинг в одной транзакции; подтверждаем напрямую по
+      // get_sale_data (контракт отвечает = задеплоен), а не hop-2 toncenter.
+      const deployed = await waitForSaleDeploy(saleAddress);
+      if (!deployed) {
+        throw new Error(t("saleTxNotConfirmed") || "Транзакция не подтверждена");
       }
       setSaleSuccess({
         name: saleModalSubdomain.name,
@@ -3834,13 +3866,22 @@ const ProfileWidget: React.FC = () => {
         itemNames,
         dealId: dealId.toString(),
       });
+      console.log('[bulk-sale] pending registered:', created?.success, created?.data?.id, created?.message);
 
       const deployTx = buildBulkSaleDeploy(config, isTestnet);
       const deployResult = await TransactionService.sendTransaction(tonConnectUI, deployTx, {
-        network: isTestnet ? "testnet" : "mainnet", verifyBlockchain: true, action: "subdomain_bulk_sale_deploy",
+        network: isTestnet ? "testnet" : "mainnet", verifyBlockchain: false, action: "subdomain_bulk_sale_deploy",
       });
-      if (!deployResult.success || !deployResult.confirmedInBlock) {
+      console.log('[bulk-sale] deploy sent:', deployResult.success, deployResult.error);
+      if (!deployResult.success) {
         throw new Error(deployResult.error || t("saleTxNotConfirmed") || "Транзакция не подтверждена");
+      }
+      // Подтверждаем деплой напрямую по get_sale_data (hop-2 для no-op деплоя
+      // может не находиться — живой баг). Контракт отвечает = задеплоен.
+      const deployed = await waitForSaleDeploy(saleAddress);
+      console.log('[bulk-sale] deploy confirmed via get_sale_data:', deployed);
+      if (!deployed) {
+        throw new Error(t("saleTxNotConfirmed") || "Транзакция не подтверждена");
       }
 
       const listTx = buildBulkSaleListItems(config, isTestnet);
@@ -3853,6 +3894,7 @@ const ProfileWidget: React.FC = () => {
           { validUntil: listTx.validUntil, messages: chunk },
           { network: isTestnet ? "testnet" : "mainnet", verifyBlockchain: true, action: "subdomain_bulk_sale_list" }
         );
+        console.log('[bulk-sale] chunk', i / chunkSize, 'result:', sendResult.success, sendResult.confirmedInBlock, sendResult.error);
         if (!sendResult.success || !sendResult.confirmedInBlock) {
           throw new Error(sendResult.error || t("saleTxNotConfirmed") || "Транзакция не подтверждена");
         }
