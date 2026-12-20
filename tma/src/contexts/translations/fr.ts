@@ -1177,4 +1177,5 @@ failedToCalculateNFTAddress: 'Échec du calcul de l\'adresse NFT',
   marketNoSetListings: 'Aucun lot mis en vente pour le moment',
   marketSeller: 'Vendeur',
   marketBuy: 'Acheter',
+  bulkSaleInSet: "Jusqu'à",
 };

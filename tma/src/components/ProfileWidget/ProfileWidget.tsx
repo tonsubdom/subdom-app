@@ -6666,8 +6666,11 @@ const ProfileWidget: React.FC = () => {
               onChange={(e) => setBulkSalePriceInput(e.target.value)}
               style={{ width: "100%", boxSizing: "border-box", padding: "10px 12px", borderRadius: "10px", border: `1px solid ${colors.border}`, background: colors.secondaryBg, color: colors.text, fontSize: "13px", fontFamily: "monospace", marginBottom: "8px" }}
             />
+            <p style={{ margin: "0 0 4px 0", fontSize: "11px", color: colors.text, opacity: 0.6, textAlign: "center" }}>
+              {t("saleMinPrice") || "Минимальная цена"}: {MIN_SALE_PRICE_TON} TON
+            </p>
             <p style={{ margin: "0 0 16px 0", fontSize: "11px", color: colors.text, opacity: 0.6, textAlign: "center" }}>
-              {t("saleMinPrice") || "Минимальная цена"}: {MIN_SALE_PRICE_TON} TON · {t("bulkSaleMaxItems") || "максимум"} {BULK_SALE_MAX_ITEMS}
+              {t("bulkSaleInSet") || "В наборе до"} {BULK_SALE_MAX_ITEMS} {t("marketSubdomains") || "субдоменов"}
             </p>
             {bulkSaleProgress && (
               <p style={{ margin: "0 0 16px 0", fontSize: "12px", color: colors.text, opacity: 0.8, textAlign: "center" }}>

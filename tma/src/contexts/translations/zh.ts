@@ -1169,4 +1169,5 @@ failedToCalculateNFTAddress: '计算NFT地址失败',
   marketNoSetListings: '暂无上架出售的合集',
   marketSeller: '卖家',
   marketBuy: '购买',
+  bulkSaleInSet: '每套最多',
 }

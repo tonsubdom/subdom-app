@@ -1172,4 +1172,5 @@ failedToCalculateNFTAddress: 'NFTアドレスの計算に失敗しました',
   marketNoSetListings: '出品中のセットはまだありません',
   marketSeller: '売り手',
   marketBuy: '購入',
+  bulkSaleInSet: '1セット最大',
 };

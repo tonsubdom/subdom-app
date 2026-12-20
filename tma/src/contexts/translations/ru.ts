@@ -1388,4 +1388,5 @@ itemFoundSuccessfully: 'Элемент успешно найден',
   marketNoSetListings: 'Пока нет наборов, выставленных на продажу',
   marketSeller: 'Продавец',
   marketBuy: 'Купить',
+  bulkSaleInSet: 'В наборе до',
 }

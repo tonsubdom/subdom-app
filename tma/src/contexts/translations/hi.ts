@@ -1171,4 +1171,5 @@ failedToCalculateNFTAddress: 'NFT पता गणना विफल',
   marketNoSetListings: 'अभी कोई सेट बिक्री के लिए सूचीबद्ध नहीं',
   marketSeller: 'विक्रेता',
   marketBuy: 'खरीदें',
+  bulkSaleInSet: 'प्रति सेट अधिकतम',
 };

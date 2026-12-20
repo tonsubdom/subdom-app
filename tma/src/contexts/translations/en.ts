@@ -1236,4 +1236,5 @@ itemFoundSuccessfully: 'Item found successfully',
   marketNoSetListings: 'No sets listed for sale yet',
   marketSeller: 'Seller',
   marketBuy: 'Buy',
+  bulkSaleInSet: 'Up to',
 }

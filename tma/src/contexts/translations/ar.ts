@@ -1171,4 +1171,5 @@ failedToCalculateNFTAddress: 'فشل في حساب عنوان NFT',
   marketNoSetListings: 'لا توجد مجموعات معروضة للبيع بعد',
   marketSeller: 'البائع',
   marketBuy: 'شراء',
+  bulkSaleInSet: 'الحد الأقصى',
 };

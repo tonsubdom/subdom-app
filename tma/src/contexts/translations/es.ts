@@ -1169,4 +1169,5 @@ failedToCalculateNFTAddress: 'Error al calcular dirección NFT',
   marketNoSetListings: 'Aún no hay conjuntos puestos en venta',
   marketSeller: 'Vendedor',
   marketBuy: 'Comprar',
+  bulkSaleInSet: 'Hasta',
 };
