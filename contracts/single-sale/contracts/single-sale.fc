@@ -1,0 +1,162 @@
+#include "imports/constants.fc";
+#include "imports/err-codes.fc";
+#include "imports/op-codes.fc";
+#include "imports/stdlib.fc";
+
+;; Одиночная продажа proxy-субдомена (один контракт = один листинг, паттерн
+;; escrow.fc: изоляция сделок, без общего реестра). Custody-модель: продавец
+;; деплоит контракт и переводит в него NFT стандартным TEP-62 transfer с
+;; forward_amount > 0; item шлёт сюда ownership_assigned с prev_owner —
+;; контракт активирует листинг. Покупатель шлёт buy с ценой — контракт
+;; сам пересылает NFT покупателю и выплачивает цену продавцу (комиссия 0%).
+;;
+;; ВАЖНО (безопасность): невалидный ownership_assigned НЕ throw'ается.
+;; Throw вернул бы баунс item-контракту, а item баунсы игнорирует — NFT
+;; навсегда застрял бы здесь без активации. Вместо этого контракт сам
+;; возвращает NFT обратно prev_owner'у (адресу, от которого пришло владение).
+;; Так же безопасно отклоняются неверный prev_owner, повторная доставка и
+;; цена ниже min_price. Throw'ы оставлены только там, где баунс честно
+;; возвращает деньги отправителю (buy/cancel/sweep от кошелька).
+;;
+;; Баунсы исходящих переводов игнорируются (как в escrow): перевод NFT
+;; сопровождается 0.05 TON, item не throw'ит при таком балансе, кошельки
+;; переводы с value не баунсят. Риск задокументирован, live-тест на testnet.
+
+(slice, slice, int, int, int) load_data() impure {
+    slice ds = get_data().begin_parse();
+    return (
+        ds~load_msg_addr(), ;; seller_addr — продавец, только он cancel/sweep
+        ds~load_msg_addr(), ;; item_addr — ожидаемый NFT-итем
+        ds~load_coins(),    ;; price — цена в nanotons
+        ds~load_uint(64),   ;; deal_id — соль для уникальности адреса контракта
+        ds~load_uint(8)     ;; status: 0=ждёт NFT, 1=выставлен, 2=продан, 3=отменён
+    );
+}
+
+() save_data(slice seller_addr, slice item_addr, int price, int deal_id, int status) impure inline {
+    set_data(begin_cell()
+        .store_slice(seller_addr)
+        .store_slice(item_addr)
+        .store_coins(price)
+        .store_uint(deal_id, 64)
+        .store_uint(status, 8)
+        .end_cell()
+    );
+}
+
+() force_chain(slice addr) impure inline {
+    (int wc, _) = parse_std_addr(addr);
+    throw_unless(err::incorrect_workchain, wc == workchain);
+}
+
+() send_nft(slice item_addr, slice new_owner, slice response_destination, int query_id) impure inline {
+    ;; Тело — отдельной ref-ячейкой: полный TEP-62 transfer с двумя
+    ;; адресами и value 0.05 не влезает inline в одну ячейку (>1023 бит).
+    cell body = begin_cell()
+        .store_uint(op::transfer, 32)
+        .store_uint(query_id, 64)
+        .store_slice(new_owner)
+        .store_slice(response_destination)
+        .store_uint(0, 1)   ;; custom_payload: null
+        .store_coins(0)     ;; forward_amount
+        .store_uint(0, 1)   ;; forward_payload: пустой inline
+        .end_cell();
+    var msg = begin_cell()
+        .store_uint(0x10, 6)
+        .store_slice(item_addr)
+        .store_coins(nft_transfer_amount)
+        .store_uint(0, 1 + 4 + 4 + 64 + 32 + 1)
+        .store_uint(1, 1)   ;; body: ^Cell
+        .store_ref(body);
+    send_raw_message(msg.end_cell(), 1); ;; mode 1 — комиссии отдельно из баланса контракта
+}
+
+() send_tons(slice to_addr, int amount, int op, int query_id, int mode) impure inline {
+    var msg = begin_cell()
+        .store_uint(0x10, 6)
+        .store_slice(to_addr)
+        .store_coins(amount)
+        .store_uint(0, 1 + 4 + 4 + 64 + 32 + 1 + 1)
+        .store_uint(op, 32)
+        .store_uint(query_id, 64);
+    send_raw_message(msg.end_cell(), mode);
+}
+
+() recv_internal(int msg_value, cell in_msg_full, slice in_msg_body) impure {
+    if (in_msg_body.slice_empty?()) {
+        return (); ;; голый перевод TON — пополнение баланса, без действий
+    }
+
+    slice cs = in_msg_full.begin_parse();
+    int flags = cs~load_uint(4);
+    if (flags & 1) {
+        return (); ;; bounce — игнорируем (см. шапку)
+    }
+    slice sender_addr = cs~load_msg_addr();
+
+    int op = in_msg_body~load_uint(32);
+    int query_id = in_msg_body~load_uint(64);
+
+    (slice seller_addr, slice item_addr, int price, int deal_id, int status) = load_data();
+
+    if (op == op::ownership_assigned) {
+        ;; TEP-62 payload: prev_owner + forward_payload (остаток тела).
+        slice prev_owner = in_msg_body~load_msg_addr();
+        int valid = equal_slices(sender_addr, item_addr)
+            & equal_slices(prev_owner, seller_addr)
+            & (status == 0)
+            & (price >= min_price);
+        if (valid) {
+            save_data(seller_addr, item_addr, price, deal_id, 1);
+        } else {
+            ;; Возврат NFT отправителю владения — без throw (см. шапку).
+            ;; Ответственность за газ возврата — на балансе контракта
+            ;; (деплой 0.05 + forward_amount листинга).
+            send_nft(sender_addr, prev_owner, prev_owner, query_id);
+        }
+        return ();
+    }
+
+    if (op == op::buy) {
+        throw_unless(err::wrong_status, status == 1);
+        throw_unless(err::value_too_low, msg_value >= price + min_buy_gas);
+        force_chain(sender_addr);
+        ;; NFT покупателю, цена продавцу, излишек покупателю. Порядок и
+        ;; mode 128 в конце — как в escrow.send_payout: резерв хранения
+        ;; остаётся в контракте, всё остальное после первых двух сообщений
+        ;; уходит покупателю.
+        send_nft(item_addr, sender_addr, sender_addr, query_id);
+        send_tons(seller_addr, price, op::payout, query_id, 1);
+        raw_reserve(min_tons_for_storage, 0);
+        send_tons(sender_addr, 0, op::excesses, query_id, 128);
+        save_data(seller_addr, item_addr, price, deal_id, 2);
+        return ();
+    }
+
+    throw_unless(err::not_seller, equal_slices(sender_addr, seller_addr));
+
+    if (op == op::cancel) {
+        throw_unless(err::wrong_status, (status == 0) | (status == 1));
+        if (status == 1) {
+            send_nft(item_addr, seller_addr, seller_addr, query_id);
+        }
+        ;; status 0: NFT ещё не доставлен — если он придёт позже,
+        ;; ownership_assigned увидит status != 0 и вернёт его продавцу.
+        save_data(seller_addr, item_addr, price, deal_id, 3);
+        return ();
+    }
+
+    if (op == op::sweep) {
+        ;; Только после settle (2/3) — остаток (резерв не трогаем) продавцу.
+        throw_unless(err::wrong_status, (status == 2) | (status == 3));
+        raw_reserve(min_tons_for_storage, 0);
+        send_tons(seller_addr, 0, op::payout, query_id, 128);
+        return ();
+    }
+
+    throw(err::unknown_op_code);
+}
+
+(slice, slice, int, int, int) get_sale_data() method_id {
+    return load_data();
+}

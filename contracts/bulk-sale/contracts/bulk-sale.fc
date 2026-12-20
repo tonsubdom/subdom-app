@@ -1,0 +1,205 @@
+#include "imports/constants.fc";
+#include "imports/err-codes.fc";
+#include "imports/op-codes.fc";
+#include "imports/stdlib.fc";
+
+;; Массовая продажа комплекта proxy-субдоменов (до 16 NFT, комплект НЕ
+;; привязан к одной зоне — сценарии А/Б из Kanban 2026-12-06). Отдельный
+;; контракт от одиночной продажи (явное решение юзера: не смешивать логику
+;; «на один» и «на несколько»). Один контракт = один комплект.
+;;
+;; Custody-модель (уточнение юзера 2026-11-21): контракт реально держит
+;; присланные NFT и сам пересылает их покупателю при срабатывании сделки.
+;; Продавец деплоит контракт со списком item-адресов и ценой, затем шлёт
+;; каждый NFT стандартным TEP-62 transfer с forward_amount > 0; item шлёт
+;; ownership_assigned с prev_owner. Все N получены → листинг активен.
+;; Buy: N переводов покупателю + цена продавцу (комиссия 0%) одной сделкой.
+;; Cancel доступен и при НЕПОЛНОМ сборе — возвращает всё полученное; это
+;; страховка от зависших NFT, поэтому deadline сбора не нужен.
+;;
+;; ВАЖНО (безопасность): невалидный ownership_assigned НЕ throw'ается —
+;; throw вернул бы баунс item'у, а item баунсы игнорирует, NFT застрял бы
+;; навсегда. Вместо этого контракт возвращает NFT обратно prev_owner'у.
+;; Так же отклоняются: незарегистрированный item, неверный prev_owner,
+;; повторная доставка, доставка после settle, цена ниже min_price.
+;; Throw'ы только там, где баунс честно возвращает деньги отправителю
+;; (buy/cancel/sweep от кошелька). Баунсы исходящих игнорируются (escrow).
+;;
+;; Словарь items: ключ 256 = hash ячейки адреса item'а, значение 268 бит =
+;; адрес (267, addr_std без anycast) + флаг получения (1). Название
+;; комплекта — только в бэкенде, on-chain не хранится.
+
+(slice, int, int, int, int, int, cell) load_data() impure {
+    slice ds = get_data().begin_parse();
+    return (
+        ds~load_msg_addr(), ;; seller_addr
+        ds~load_coins(),    ;; price — цена всего комплекта
+        ds~load_uint(64),   ;; deal_id — соль уникальности адреса
+        ds~load_uint(8),    ;; status: 0=сбор, 1=выставлен, 2=продан, 3=отменён
+        ds~load_uint(8),    ;; total — N в комплекте
+        ds~load_uint(8),    ;; received — сколько уже получено
+        ds~load_ref()       ;; items: dict addr_hash → (addr, received_flag)
+    );
+}
+
+() save_data(slice seller_addr, int price, int deal_id, int status, int total, int received, cell items) impure inline {
+    set_data(begin_cell()
+        .store_slice(seller_addr)
+        .store_coins(price)
+        .store_uint(deal_id, 64)
+        .store_uint(status, 8)
+        .store_uint(total, 8)
+        .store_uint(received, 8)
+        .store_ref(items)
+        .end_cell()
+    );
+}
+
+() force_chain(slice addr) impure inline {
+    (int wc, _) = parse_std_addr(addr);
+    throw_unless(err::incorrect_workchain, wc == workchain);
+}
+
+int addr_key(slice addr) inline {
+    return cell_hash(begin_cell().store_slice(addr).end_cell());
+}
+
+() send_nft(slice item_addr, slice new_owner, slice response_destination, int query_id) impure inline {
+    ;; Тело — отдельной ref-ячейкой: полный TEP-62 transfer с двумя
+    ;; адресами и value 0.05 не влезает inline в одну ячейку (>1023 бит).
+    cell body = begin_cell()
+        .store_uint(op::transfer, 32)
+        .store_uint(query_id, 64)
+        .store_slice(new_owner)
+        .store_slice(response_destination)
+        .store_uint(0, 1)   ;; custom_payload: null
+        .store_coins(0)     ;; forward_amount
+        .store_uint(0, 1)   ;; forward_payload: пустой inline
+        .end_cell();
+    var msg = begin_cell()
+        .store_uint(0x10, 6)
+        .store_slice(item_addr)
+        .store_coins(nft_transfer_amount)
+        .store_uint(0, 1 + 4 + 4 + 64 + 32 + 1)
+        .store_uint(1, 1)   ;; body: ^Cell
+        .store_ref(body);
+    send_raw_message(msg.end_cell(), 1); ;; mode 1 — комиссии отдельно из баланса контракта
+}
+
+() send_tons(slice to_addr, int amount, int op, int query_id, int mode) impure inline {
+    var msg = begin_cell()
+        .store_uint(0x10, 6)
+        .store_slice(to_addr)
+        .store_coins(amount)
+        .store_uint(0, 1 + 4 + 4 + 64 + 32 + 1 + 1)
+        .store_uint(op, 32)
+        .store_uint(query_id, 64);
+    send_raw_message(msg.end_cell(), mode);
+}
+
+;; Возврат всех полученных NFT одному адресу (cancel → продавцу).
+() return_received_nfts(cell items, slice to_addr, int query_id) impure inline {
+    int key = -1;
+    int found = 0;
+    do {
+        (key, slice val, found) = items.udict_get_next?(256, key);
+        if (found) {
+            slice addr = val~load_msg_addr();
+            int received_flag = val~load_uint(1);
+            if (received_flag) {
+                send_nft(addr, to_addr, to_addr, query_id);
+            }
+        }
+    } until (~ found);
+}
+
+() recv_internal(int msg_value, cell in_msg_full, slice in_msg_body) impure {
+    if (in_msg_body.slice_empty?()) {
+        return (); ;; голый перевод TON — пополнение баланса, без действий
+    }
+
+    slice cs = in_msg_full.begin_parse();
+    int flags = cs~load_uint(4);
+    if (flags & 1) {
+        return (); ;; bounce — игнорируем (см. шапку)
+    }
+    slice sender_addr = cs~load_msg_addr();
+
+    int op = in_msg_body~load_uint(32);
+    int query_id = in_msg_body~load_uint(64);
+
+    (slice seller_addr, int price, int deal_id, int status, int total, int received, cell items) = load_data();
+
+    if (op == op::ownership_assigned) {
+        slice prev_owner = in_msg_body~load_msg_addr();
+        int key = addr_key(sender_addr);
+        (slice val, int found) = items.udict_get?(256, key);
+        int valid = 0;
+        if (found) {
+            slice registered_addr = val~load_msg_addr();
+            int received_flag = val~load_uint(1);
+            valid = equal_slices(registered_addr, sender_addr)
+                & (received_flag == 0)
+                & equal_slices(prev_owner, seller_addr)
+                & (status == 0)
+                & (price >= min_price);
+            if (valid) {
+                items~udict_set(256, key, begin_cell()
+                    .store_slice(registered_addr)
+                    .store_uint(1, 1)
+                    .end_cell().begin_parse());
+                received += 1;
+                if (received == total) {
+                    status = 1; ;; комплект собран — листинг активен
+                }
+            }
+        }
+        if (~ valid) {
+            ;; Возврат NFT отправителю владения — без throw (см. шапку).
+            send_nft(sender_addr, prev_owner, prev_owner, query_id);
+        }
+        save_data(seller_addr, price, deal_id, status, total, received, items);
+        return ();
+    }
+
+    if (op == op::buy) {
+        throw_unless(err::wrong_status, status == 1);
+        throw_unless(err::wrong_status, total <= max_items);
+        throw_unless(err::value_too_low, msg_value >= price + nft_transfer_amount * total + min_buy_gas);
+        force_chain(sender_addr);
+        ;; Все N NFT покупателю (каждый с газом 0.05), цена продавцу,
+        ;; излишек покупателю. Резерв хранения остаётся в контракте.
+        return_received_nfts(items, sender_addr, query_id);
+        send_tons(seller_addr, price, op::payout, query_id, 1);
+        raw_reserve(min_tons_for_storage, 0);
+        send_tons(sender_addr, 0, op::excesses, query_id, 128);
+        save_data(seller_addr, price, deal_id, 2, total, received, items);
+        return ();
+    }
+
+    throw_unless(err::not_seller, equal_slices(sender_addr, seller_addr));
+
+    if (op == op::cancel) {
+        throw_unless(err::wrong_status, (status == 0) | (status == 1));
+        ;; Возврат всего полученного, включая неполный сбор. Недоставленные
+        ;; NFT, если придут позже, ownership_assigned вернёт prev_owner'у
+        ;; (status != 0).
+        return_received_nfts(items, seller_addr, query_id);
+        save_data(seller_addr, price, deal_id, 3, total, received, items);
+        return ();
+    }
+
+    if (op == op::sweep) {
+        ;; Только после settle (2/3) — остаток (резерв не трогаем) продавцу.
+        throw_unless(err::wrong_status, (status == 2) | (status == 3));
+        raw_reserve(min_tons_for_storage, 0);
+        send_tons(seller_addr, 0, op::payout, query_id, 128);
+        return ();
+    }
+
+    throw(err::unknown_op_code);
+}
+
+(slice, int, int, int, int, int, cell) get_sale_data() method_id {
+    return load_data();
+}

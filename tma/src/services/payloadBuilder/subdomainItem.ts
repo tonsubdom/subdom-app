@@ -32,3 +32,24 @@ export function buildTransferBody(
     .storeBit(false) // forward_payload: Either Cell ^Cell, пустой inline-вариант
     .endCell();
 }
+
+// Transfer с forward_amount > 0 — для листинга продажи: item шлёт
+// ownership_assigned(prev_owner + forward_payload) новому владельцу
+// (sale-контракту), что и активирует листинг. Без forward_amount
+// уведомления не будет и sale-контракт не узнает о доставке NFT.
+export function buildTransferBodyWithForward(
+  newOwnerAddress: string,
+  responseAddress: string,
+  forwardAmount: bigint,
+  queryId = 0
+): Cell {
+  return beginCell()
+    .storeUint(OP_TRANSFER, 32)
+    .storeUint(queryId, 64)
+    .storeAddress(Address.parse(newOwnerAddress))
+    .storeAddress(Address.parse(responseAddress))
+    .storeMaybeRef(null) // custom_payload
+    .storeCoins(forwardAmount)
+    .storeBit(false) // forward_payload: пустой inline (sale-контракту данные не нужны — всё в его data)
+    .endCell();
+}

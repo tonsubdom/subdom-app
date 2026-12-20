@@ -2082,6 +2082,12 @@ const LANG = {
 
     // Кнопки уведомлений
     btnCreateSubdomain: '🔗 Создать субдомен',
+    btnViewInMarket: '🛒 Посмотреть в маркете',
+    subdomainSaleCreated: '💵 <b>СУБДОМЕН ВЫСТАВЛЕН НА ПРОДАЖУ!</b>',
+    bulkSaleCreated: '💵 <b>НАБОР СУБДОМЕНОВ ВЫСТАВЛЕН НА ПРОДАЖУ!</b>',
+    fieldItemCount: 'Субдоменов в наборе',
+    fieldSetName: 'Название набора',
+    hintSubdomainSale: 'Покупка атомарна ончейн: контракт передаст NFT покупателю и выплатит продавцу. Комиссия 0%.',
     btnPlaceBid: '💰 Сделать ставку',
     btnViewMarket: '💰 subdom',
     btnViewGetGems: '💎 getgems',
@@ -2359,6 +2365,12 @@ const LANG = {
 
     // Кнопки уведомлений
     btnCreateSubdomain: '🔗 Create Subdomain',
+    btnViewInMarket: '🛒 View in Market',
+    subdomainSaleCreated: '💵 <b>SUBDOMAIN LISTED FOR SALE!</b>',
+    bulkSaleCreated: '💵 <b>SUBDOMAIN SET LISTED FOR SALE!</b>',
+    fieldItemCount: 'Subdomains in set',
+    fieldSetName: 'Set name',
+    hintSubdomainSale: 'Atomic on-chain purchase: the contract transfers the NFT to the buyer and pays the seller. 0% fee.',
     btnPlaceBid: '💰 Place Bid',
     btnViewMarket: '💰 subdom',
     btnViewGetGems: '💎 getgems',
@@ -2450,6 +2462,18 @@ class DeeplinkUtils {
       zone: this.stripTonTld(zoneName),
       subdomain: subdomainName
     });
+  }
+
+  // Кнопка в bot-уведомлении о выставлении на продажу: открывает Market
+  // с подсветкой конкретного листинга. listingId (числовой id из БД) —
+  // безопасный charset для startapp (адреса с ':'/'_' не подходят).
+  // sale → под-таб «Соло», set → «Наборы» (см. MarketPage.tsx).
+  static generateMarketSaleLink(listingId: number): string {
+    return this.generateTelegramDeeplink('/market', { sale: String(listingId) });
+  }
+
+  static generateMarketSetLink(listingId: number): string {
+    return this.generateTelegramDeeplink('/market', { set: String(listingId) });
   }
 
   static generateHomeLink(): string {
@@ -4097,6 +4121,60 @@ ${$.hintProxyZone}
       }, inlineKeyboard, this.getNotificationImageUrl(name, true));
     } catch (error) {
       console.error('❌ Ошибка при отправке публичного уведомления о Proxy зоне:', error);
+      return false;
+    }
+  }
+
+  // --- ПРОДАЖА СУБДОМЕНА (single-sale) ---
+  async sendPublicSubdomainSaleNotification(itemName: string, itemAddress: string, seller: string, price: number, listingId: number, isTestnet: boolean = true): Promise<boolean> {
+    try {
+      const network = this.formatNetwork(isTestnet);
+      const miniAppLink = DeeplinkUtils.generateMarketSaleLink(listingId);
+      const inlineKeyboard = [[{ text: LANG.ru.btnViewInMarket, url: miniAppLink }]];
+
+      return await this.sendGroupNotification(async (lang) => {
+        const $ = LANG[lang as 'ru' | 'en'] || LANG.ru;
+        return `
+${$.subdomainSaleCreated}
+
+${network}
+${$.fieldName}: <code>${itemName}</code>
+${$.fieldDomainAddress}: ${await this.formatTonviewerLink(itemAddress, isTestnet)}
+${$.fieldOwner}: ${await this.formatTonviewerLink(seller, isTestnet)}
+${$.fieldPrice}: ${price} GRAM
+
+${$.hintSubdomainSale}
+        `.trim();
+      }, inlineKeyboard, this.getNotificationImageUrl(itemName, true));
+    } catch (error) {
+      console.error('❌ Ошибка при отправке уведомления о продаже субдомена:', error);
+      return false;
+    }
+  }
+
+  // --- ПРОДАЖА НАБОРА (bulk-sale) ---
+  async sendPublicBulkSaleNotification(name: string, seller: string, price: number, itemCount: number, listingId: number, isTestnet: boolean = true): Promise<boolean> {
+    try {
+      const network = this.formatNetwork(isTestnet);
+      const miniAppLink = DeeplinkUtils.generateMarketSetLink(listingId);
+      const inlineKeyboard = [[{ text: LANG.ru.btnViewInMarket, url: miniAppLink }]];
+
+      return await this.sendGroupNotification(async (lang) => {
+        const $ = LANG[lang as 'ru' | 'en'] || LANG.ru;
+        return `
+${$.bulkSaleCreated}
+
+${network}
+${$.fieldSetName}: <code>${name}</code>
+${$.fieldItemCount}: ${itemCount}
+${$.fieldOwner}: ${await this.formatTonviewerLink(seller, isTestnet)}
+${$.fieldPrice}: ${price} GRAM
+
+${$.hintSubdomainSale}
+        `.trim();
+      }, inlineKeyboard);
+    } catch (error) {
+      console.error('❌ Ошибка при отправке уведомления о продаже набора:', error);
       return false;
     }
   }

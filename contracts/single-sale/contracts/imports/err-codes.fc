@@ -1,0 +1,8 @@
+const int err::incorrect_workchain  = 333;
+const int err::wrong_item           = 401; ;; ownership_assigned не от ожидаемого item_addr
+const int err::not_seller           = 402; ;; cancel/sweep не от продавца
+const int err::wrong_prev_owner     = 403; ;; NFT прислан не продавцом (prev_owner != seller_addr)
+const int err::wrong_status         = 404; ;; действие в неподходящем статусе (повторный buy, листинг после отмены и т.п.)
+const int err::price_too_low        = 405; ;; цена ниже min_price — throw на активации возвращает NFT продавцу баунсом
+const int err::value_too_low        = 406; ;; msg_value buy не покрывает цену + газ-запас
+const int err::unknown_op_code      = 65535;

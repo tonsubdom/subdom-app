@@ -31,6 +31,37 @@ import {
 } from './escrow';
 
 export { MIN_ESCROW_DEPOSIT_TON };
+import {
+  prepareSingleSale,
+  buildSingleSaleBuyBody,
+  buildSingleSaleCancelBody,
+  buildSingleSaleSweepBody,
+  MIN_SALE_PRICE_TON,
+  SALE_DEPLOY_TOPUP,
+  SALE_LIST_TRANSFER_VALUE,
+  SALE_LIST_FORWARD_AMOUNT,
+  SALE_BUY_GAS_EXTRA,
+  SALE_CANCEL_VALUE,
+  SALE_SWEEP_VALUE,
+  type SingleSaleConfig,
+} from './singleSale';
+import {
+  prepareBulkSale,
+  buildBulkSaleBuyBody,
+  buildBulkSaleCancelBody,
+  buildBulkSaleSweepBody,
+  BULK_SALE_MAX_ITEMS,
+  BULK_DEPLOY_TOPUP,
+  BULK_LIST_TRANSFER_VALUE,
+  BULK_LIST_FORWARD_AMOUNT,
+  BULK_BUY_GAS_EXTRA,
+  BULK_CANCEL_VALUE,
+  BULK_SWEEP_VALUE,
+  type BulkSaleConfig,
+} from './bulkSale';
+
+export { MIN_SALE_PRICE_TON, BULK_SALE_MAX_ITEMS };
+export type { SingleSaleConfig, BulkSaleConfig };
 import { prepareSbtSubdomainCollection, buildTopUpBody as buildSbtTopUpBody, buildChangeContentBody, type SbtSubdomainCollectionData, type SbtOffchainContent } from './sbtSubdomainCollection';
 
 export interface TonConnectMessage {
@@ -369,6 +400,190 @@ export function buildTransferItems(
       amount: '50000000',
       payload: cellToBase64(SubdomainItem.buildTransferBody(newOwnerAddress, responseAddress, queryId)),
     })),
+  };
+}
+
+// ============ Продажа субдоменов (single-sale / bulk-sale, наши контракты) ============
+// Решение от 2026-12-20: ОБА контракта наши (contracts/single-sale,
+// contracts/bulk-sale), не GetGems — независимость + листинги из других
+// кейсов/игр в нашем Market. GetGems остаётся отдельной кнопкой.
+// Custody: NFT физически уходит в sale-контракт; buy сам пересылает NFT
+// покупателю и платит продавцу (комиссия 0%). Raw-формат адресов для БД —
+// тот же приём, что у computeEscrowAddress (lowercase ломает friendly).
+
+export function computeSingleSaleAddress(config: SingleSaleConfig): string {
+  return prepareSingleSale(config).address.toRawString();
+}
+
+// Деплой + листинг ОДНОЙ транзакцией (2 сообщения — влезает в v4):
+// 1) stateInit + top-up sale-контракта; 2) TEP-62 transfer NFT в него с
+// forward_amount > 0 → item шлёт ownership_assigned → листинг активен.
+export function buildSingleSaleDeployAndList(
+  config: SingleSaleConfig,
+  isTestnet: boolean,
+  queryId = 0
+): TransactionResponse {
+  const sale = prepareSingleSale(config);
+  return {
+    validUntil: validUntil(),
+    messages: [
+      {
+        address: friendly(sale.address, isTestnet),
+        amount: SALE_DEPLOY_TOPUP,
+        payload: '', // голое пополнение — деплой через stateInit
+        stateInit: stateInitToBase64(sale.stateInit),
+      },
+      {
+        address: friendly(Address.parse(config.item_address), isTestnet),
+        amount: SALE_LIST_TRANSFER_VALUE,
+        payload: cellToBase64(
+          SubdomainItem.buildTransferBodyWithForward(
+            sale.address.toString(),
+            config.seller_address,
+            SALE_LIST_FORWARD_AMOUNT,
+            queryId
+          )
+        ),
+      },
+    ],
+  };
+}
+
+export function buildSingleSaleBuy(
+  saleAddress: string,
+  priceNanotons: bigint,
+  isTestnet: boolean,
+  queryId = 0
+): TransactionResponse {
+  return {
+    validUntil: validUntil(),
+    messages: [
+      {
+        address: friendly(Address.parse(saleAddress), isTestnet),
+        amount: (priceNanotons + BigInt(SALE_BUY_GAS_EXTRA)).toString(),
+        payload: cellToBase64(buildSingleSaleBuyBody(queryId)),
+      },
+    ],
+  };
+}
+
+export function buildSingleSaleCancel(saleAddress: string, isTestnet: boolean, queryId = 0): TransactionResponse {
+  return {
+    validUntil: validUntil(),
+    messages: [
+      {
+        address: friendly(Address.parse(saleAddress), isTestnet),
+        amount: SALE_CANCEL_VALUE,
+        payload: cellToBase64(buildSingleSaleCancelBody(queryId)),
+      },
+    ],
+  };
+}
+
+export function buildSingleSaleSweep(saleAddress: string, isTestnet: boolean, queryId = 0): TransactionResponse {
+  return {
+    validUntil: validUntil(),
+    messages: [
+      {
+        address: friendly(Address.parse(saleAddress), isTestnet),
+        amount: SALE_SWEEP_VALUE,
+        payload: cellToBase64(buildSingleSaleSweepBody(queryId)),
+      },
+    ],
+  };
+}
+
+export function computeBulkSaleAddress(config: BulkSaleConfig): string {
+  return prepareBulkSale(config).address.toRawString();
+}
+
+// Деплой комплекта (stateInit + top-up). Список item-адресов и цена уже в
+// data; название комплекта — только в бэкенде. Доставку NFT слать отдельно
+// (buildBulkSaleListItems), чанками под лимит кошелька.
+export function buildBulkSaleDeploy(config: BulkSaleConfig, isTestnet: boolean): TransactionResponse {
+  const sale = prepareBulkSale(config);
+  return {
+    validUntil: validUntil(),
+    messages: [
+      {
+        address: friendly(sale.address, isTestnet),
+        amount: BULK_DEPLOY_TOPUP,
+        payload: '',
+        stateInit: stateInitToBase64(sale.stateInit),
+      },
+    ],
+  };
+}
+
+// N transfer-сообщений (по одному на item) — вызывающий код сам бьёт на
+// чанки под лимит кошелька (как buildTransferItems). Каждый transfer с
+// forward_amount > 0 → ownership_assigned → отметка получения в комплекте.
+export function buildBulkSaleListItems(
+  config: BulkSaleConfig,
+  isTestnet: boolean,
+  queryId = 0
+): TransactionResponse {
+  const sale = prepareBulkSale(config);
+  return {
+    validUntil: validUntil(),
+    messages: config.item_addresses.map((itemAddress) => ({
+      address: friendly(Address.parse(itemAddress), isTestnet),
+      amount: BULK_LIST_TRANSFER_VALUE,
+      payload: cellToBase64(
+        SubdomainItem.buildTransferBodyWithForward(
+          sale.address.toString(),
+          config.seller_address,
+          BULK_LIST_FORWARD_AMOUNT,
+          queryId
+        )
+      ),
+    })),
+  };
+}
+
+export function buildBulkSaleBuy(
+  saleAddress: string,
+  priceNanotons: bigint,
+  itemCount: number,
+  isTestnet: boolean,
+  queryId = 0
+): TransactionResponse {
+  const gas = BigInt(BULK_BUY_GAS_EXTRA) + BULK_LIST_FORWARD_AMOUNT * BigInt(itemCount);
+  return {
+    validUntil: validUntil(),
+    messages: [
+      {
+        address: friendly(Address.parse(saleAddress), isTestnet),
+        amount: (priceNanotons + gas).toString(),
+        payload: cellToBase64(buildBulkSaleBuyBody(queryId)),
+      },
+    ],
+  };
+}
+
+export function buildBulkSaleCancel(saleAddress: string, isTestnet: boolean, queryId = 0): TransactionResponse {
+  return {
+    validUntil: validUntil(),
+    messages: [
+      {
+        address: friendly(Address.parse(saleAddress), isTestnet),
+        amount: BULK_CANCEL_VALUE,
+        payload: cellToBase64(buildBulkSaleCancelBody(queryId)),
+      },
+    ],
+  };
+}
+
+export function buildBulkSaleSweep(saleAddress: string, isTestnet: boolean, queryId = 0): TransactionResponse {
+  return {
+    validUntil: validUntil(),
+    messages: [
+      {
+        address: friendly(Address.parse(saleAddress), isTestnet),
+        amount: BULK_SWEEP_VALUE,
+        payload: cellToBase64(buildBulkSaleSweepBody(queryId)),
+      },
+    ],
   };
 }
 

@@ -1,0 +1,7 @@
+const int op::ownership_assigned    = 0x05138d91; ;; TEP-62: item → контракт комплекта (доставка одного из N)
+const int op::transfer              = 0x5fcc3d14; ;; TEP-62: исходящий перевод NFT (buy → покупателю, cancel → продавцу)
+const int op::excesses              = 0xd53276db; ;; исходящий возврат излишка покупателю
+const int op::buy                   = 0x2;        ;; любой, status==1 (все N собраны), value >= price + N*transfer + min_buy_gas
+const int op::cancel                = 0x3;        ;; только seller, status 0/1 — возврат всех полученных NFT продавцу
+const int op::sweep                 = 0x4;        ;; только seller, status 2/3 — остаток баланса минус резерв хранения
+const int op::payout                = 0x5;        ;; маркер исходящей выплаты продавцу (цена сделки)

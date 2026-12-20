@@ -1,0 +1,5 @@
+const int workchain             = 0;
+const int min_tons_for_storage  = 50000000;  ;; 0.05 TON — тот же резерв, что в escrow/collection
+const int min_price             = 500000000; ;; 0.5 TON — ниже газ съедает непропорциональную долю (решение от 2026-12-20)
+const int nft_transfer_amount   = 50000000;  ;; 0.05 TON на исходящий TEP-62 transfer (item сам платит fwd-fee из этого)
+const int min_buy_gas           = 100000000; ;; 0.1 TON сверх цены — запас на gas перевода NFT и комиссий; излишек возвращается покупателю

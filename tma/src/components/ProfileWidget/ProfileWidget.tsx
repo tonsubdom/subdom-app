@@ -2321,9 +2321,9 @@ import { apiService } from "@/services/api";
 import PaymentAttemptsSection from "../PaymentAttemptsSection";
 import { convertUserFriendlyToRaw, getZoneImageUrl, resolveDomainToWalletAddress } from "@/utils/tonUtils";
 import { TransactionService } from "@/services/transactionService";
-import { computeEscrowAddress, buildEscrowDeposit, buildTransferItem, buildTransferItems } from "@/services/payloadBuilder";
+import { computeEscrowAddress, buildEscrowDeposit, buildTransferItem, buildTransferItems, buildSingleSaleDeployAndList, computeSingleSaleAddress, buildBulkSaleDeploy, buildBulkSaleListItems, computeBulkSaleAddress, MIN_SALE_PRICE_TON, BULK_SALE_MAX_ITEMS } from "@/services/payloadBuilder";
 import { NETWORK_CONFIGS } from "@/services/blockchainItems/toncenter-api-config";
-import { Address } from "@ton/core";
+import { Address, Cell, toNano } from "@ton/core";
 
 // Рамки теста — 1 час до self-refund покупателя, если площадка не
 // отреагировала на заявку (см. Log.md 2026-09-22, перед продакшеном стоит
@@ -3623,6 +3623,252 @@ const ProfileWidget: React.FC = () => {
       showSnackbar(error?.message || t("transferError") || "Ошибка перевода", "error");
     } finally {
       setTransferBusy(false);
+    }
+  };
+
+  // ====== ПРОДАЖА СУБДОМЕНОВ (наши single-sale/bulk-sale контракты) ======
+  // UX (слова юзера 2026-12-20): модалка с инпутом цены в GRAM + «Выставить
+  // на продажу»; после верифицированной транзакции — модалка успеха (аватар,
+  // название, цена, «Посмотреть в маркете», «Готово»). Bulk — то же + название
+  // комплекта. Проверка итема перед выставлением: code_hash «наш proxy» +
+  // текущий владелец (офчейн; ончейн владение гарантирует и item-контракт).
+  const [saleModalSubdomain, setSaleModalSubdomain] = useState<Subdomain | null>(null);
+  const [salePriceInput, setSalePriceInput] = useState("");
+  const [saleBusy, setSaleBusy] = useState(false);
+  const [saleSuccess, setSaleSuccess] = useState<{
+    name: string;
+    price: number;
+    imgUri?: string;
+    listingId?: number;
+    kind: "single" | "bulk";
+    count?: number;
+  } | null>(null);
+
+  const [bulkSaleModalOpen, setBulkSaleModalOpen] = useState(false);
+  const [bulkSaleNameInput, setBulkSaleNameInput] = useState("");
+  const [bulkSalePriceInput, setBulkSalePriceInput] = useState("");
+  const [bulkSaleBusy, setBulkSaleBusy] = useState(false);
+  const [bulkSaleProgress, setBulkSaleProgress] = useState<{ done: number; total: number } | null>(null);
+
+  const closeSaleModal = () => {
+    setSaleModalSubdomain(null);
+    setSalePriceInput("");
+  };
+  const closeBulkSaleModal = () => {
+    setBulkSaleModalOpen(false);
+    setBulkSaleNameInput("");
+    setBulkSalePriceInput("");
+    setBulkSaleProgress(null);
+  };
+
+  const newSaleDealId = (): bigint =>
+    BigInt(Date.now()) * 1000000n + BigInt(Math.floor(Math.random() * 1000000));
+
+  // Возвращает текст ошибки или null, если итем можно выставить.
+  // code_hash через toncenter addressInformation (base64, как в CODE_HASHES),
+  // владелец через get_nft_data (stack[3] = owner_addr у proxy item.fc).
+  const verifyItemForSale = async (itemAddress: string): Promise<string | null> => {
+    const apiBase = import.meta.env.VITE_API_BASE_URL || "";
+    const network = isTestnet ? "testnet" : "mainnet";
+    const cfg = (NETWORK_CONFIGS as any)[network];
+    const verifyFailed = t("saleVerifyFailed") || "Не удалось проверить итем on-chain";
+    try {
+      const infoUrl = new URL(`${apiBase}/api/toncenter-proxy/${network}/api/v3/addressInformation`, window.location.origin);
+      infoUrl.searchParams.append("address", itemAddress);
+      const infoResp = await fetch(infoUrl.toString());
+      if (!infoResp.ok) return verifyFailed;
+      const info = await infoResp.json();
+      const allowed = [
+        cfg?.CODE_HASHES?.PROXY_SUBDOMAIN,
+        cfg?.CODE_HASHES?.PROXY_SUBDOMAIN_NEW,
+        cfg?.CODE_HASHES?.NFT_WRAPPER,
+      ].filter(Boolean);
+      if (!info?.code_hash || !allowed.includes(info.code_hash)) {
+        return t("saleNotPlatformItem") || "Это не proxy-субдомен платформы — продажа недоступна";
+      }
+
+      const gmResp = await fetch(`${apiBase}/api/toncenter-proxy/${network}/api/v3/runGetMethod`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ address: itemAddress, method: "get_nft_data", stack: [] }),
+      });
+      if (!gmResp.ok) return verifyFailed;
+      const gm = await gmResp.json();
+      const ownerEntry = gm?.stack?.[3];
+      if (!ownerEntry?.value) return verifyFailed;
+      let ownerRaw = "";
+      try {
+        ownerRaw = Cell.fromBoc(Buffer.from(ownerEntry.value, "base64"))[0]
+          .beginParse().loadAddress().toRawString().toLowerCase();
+      } catch {
+        return verifyFailed;
+      }
+      if (!address || ownerRaw !== Address.parse(address).toRawString().toLowerCase()) {
+        return t("saleNotOwner") || "Вы не владелец этого субдомена";
+      }
+      return null;
+    } catch {
+      return verifyFailed;
+    }
+  };
+
+  const parseSalePrice = (raw: string): number | null => {
+    const n = Number(raw.replace(",", "."));
+    if (!Number.isFinite(n) || n < MIN_SALE_PRICE_TON) return null;
+    return n;
+  };
+
+  const handleSingleSaleList = async () => {
+    if (!saleModalSubdomain || !address) return;
+    const price = parseSalePrice(salePriceInput);
+    if (price === null) {
+      showSnackbar(`${t("saleMinPrice") || "Минимальная цена"}: ${MIN_SALE_PRICE_TON} TON`, "error");
+      return;
+    }
+    setSaleBusy(true);
+    try {
+      const verifyErr = await verifyItemForSale(saleModalSubdomain.address);
+      if (verifyErr) { showSnackbar(verifyErr, "error"); return; }
+
+      const dealId = newSaleDealId();
+      const config = {
+        seller_address: address,
+        item_address: saleModalSubdomain.address,
+        price_nanotons: toNano(price),
+        deal_id: dealId,
+      };
+      const saleAddress = computeSingleSaleAddress(config);
+      // Регистрируем pending-намерение ДО отправки транзакции (пока юзер ещё
+      // в UI). Бэкенд-sweeper автономно активирует листинг и шлёт уведомление
+      // в бота после ончейн-подтверждения — даже если юзер уйдёт в кошелёк и
+      // не вернётся (решение 2026-12-20).
+      const created = await apiService.createSubdomainSaleListing({
+        saleAddress,
+        itemAddress: saleModalSubdomain.address,
+        itemName: saleModalSubdomain.name,
+        sellerAddress: address,
+        priceTon: price,
+        dealId: dealId.toString(),
+      });
+      const txResponse = buildSingleSaleDeployAndList(config, isTestnet);
+      const sendResult = await TransactionService.sendTransaction(tonConnectUI, txResponse, {
+        network: isTestnet ? "testnet" : "mainnet", verifyBlockchain: true, action: "subdomain_sale_list",
+      });
+      if (!sendResult.success || !sendResult.confirmedInBlock) {
+        throw new Error(sendResult.error || t("saleTxNotConfirmed") || "Транзакция не подтверждена");
+      }
+      setSaleSuccess({
+        name: saleModalSubdomain.name,
+        price,
+        imgUri: getSubdomainImage(saleModalSubdomain),
+        listingId: created?.data?.id,
+        kind: "single",
+      });
+      removeSubdomainWithAnimation(saleModalSubdomain.address);
+      closeSaleModal();
+    } catch (error: any) {
+      showSnackbar(error?.message || t("saleError") || "Ошибка выставления на продажу", "error");
+    } finally {
+      setSaleBusy(false);
+    }
+  };
+
+  const openBulkSaleModal = () => {
+    if (bulkSelectedAddresses.size === 0) return;
+    if (bulkSelectedAddresses.size > BULK_SALE_MAX_ITEMS) {
+      showSnackbar(`${t("bulkSaleMaxItems") || "В комплекте максимум"}: ${BULK_SALE_MAX_ITEMS}`, "error");
+      return;
+    }
+    setBulkSaleModalOpen(true);
+  };
+
+  const handleBulkSaleList = async () => {
+    if (!address || bulkSelectedAddresses.size === 0) return;
+    const name = bulkSaleNameInput.trim();
+    if (name.length < 1 || name.length > 64 || /[\u0000-\u001f]/.test(name)) {
+      showSnackbar(t("bulkSaleNameInvalid") || "Название: 1-64 символа", "error");
+      return;
+    }
+    const price = parseSalePrice(bulkSalePriceInput);
+    if (price === null) {
+      showSnackbar(`${t("saleMinPrice") || "Минимальная цена"}: ${MIN_SALE_PRICE_TON} TON`, "error");
+      return;
+    }
+    const selected = subdomains.filter((s) => bulkSelectedAddresses.has(s.address));
+    const itemAddresses = selected.map((s) => s.address);
+    const itemNames = selected.map((s) => s.name);
+
+    setBulkSaleBusy(true);
+    setBulkSaleProgress({ done: 0, total: itemAddresses.length });
+    try {
+      for (const s of selected) {
+        const verifyErr = await verifyItemForSale(s.address);
+        if (verifyErr) { showSnackbar(`${decodeDomainForDisplay(s.name)}: ${verifyErr}`, "error"); return; }
+      }
+
+      const dealId = newSaleDealId();
+      const config = {
+        seller_address: address,
+        price_nanotons: toNano(price),
+        deal_id: dealId,
+        item_addresses: itemAddresses,
+      };
+      const saleAddress = computeBulkSaleAddress(config);
+
+      // Pending-намерение ДО отправки — бэкенд-sweeper автономно активирует
+      // комплект и уведомит бота после ончейн-подтверждения (см. одиночную).
+      const created = await apiService.createBulkSaleListing({
+        saleAddress,
+        name,
+        sellerAddress: address,
+        priceTon: price,
+        itemAddresses,
+        itemNames,
+        dealId: dealId.toString(),
+      });
+
+      const deployTx = buildBulkSaleDeploy(config, isTestnet);
+      const deployResult = await TransactionService.sendTransaction(tonConnectUI, deployTx, {
+        network: isTestnet ? "testnet" : "mainnet", verifyBlockchain: true, action: "subdomain_bulk_sale_deploy",
+      });
+      if (!deployResult.success || !deployResult.confirmedInBlock) {
+        throw new Error(deployResult.error || t("saleTxNotConfirmed") || "Транзакция не подтверждена");
+      }
+
+      const listTx = buildBulkSaleListItems(config, isTestnet);
+      const chunkSize = getMaxMessagesPerTransaction();
+      let delivered = 0;
+      for (let i = 0; i < listTx.messages.length; i += chunkSize) {
+        const chunk = listTx.messages.slice(i, i + chunkSize);
+        const sendResult = await TransactionService.sendTransaction(
+          tonConnectUI,
+          { validUntil: listTx.validUntil, messages: chunk },
+          { network: isTestnet ? "testnet" : "mainnet", verifyBlockchain: true, action: "subdomain_bulk_sale_list" }
+        );
+        if (!sendResult.success || !sendResult.confirmedInBlock) {
+          throw new Error(sendResult.error || t("saleTxNotConfirmed") || "Транзакция не подтверждена");
+        }
+        chunk.forEach((m) => {
+          removeSubdomainWithAnimation(m.address);
+          setBulkSelectedAddresses((prev) => { const next = new Set(prev); next.delete(m.address); return next; });
+        });
+        delivered += chunk.length;
+        setBulkSaleProgress({ done: delivered, total: itemAddresses.length });
+      }
+
+      setSaleSuccess({ name, price, listingId: created?.data?.id, kind: "bulk", count: itemAddresses.length });
+      closeBulkSaleModal();
+      exitBulkSelectionMode();
+    } catch (error: any) {
+      showSnackbar(
+        bulkSaleProgress && bulkSaleProgress.done > 0
+          ? `${t("bulkSalePartialError") || "Выставлено частично — повторите для оставшихся"} (${bulkSaleProgress.done}/${itemAddresses.length})`
+          : error?.message || t("saleError") || "Ошибка выставления на продажу",
+        "error"
+      );
+    } finally {
+      setBulkSaleBusy(false);
+      setBulkSaleProgress(null);
     }
   };
 
@@ -5155,6 +5401,39 @@ const ProfileWidget: React.FC = () => {
                   </button>
                 </div>
               )}
+              {!isSbt && (
+                <div style={{ position: "absolute" as const, bottom: "4px", left: "44px", zIndex: 2 }}>
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSaleModalSubdomain(subdomain);
+                    }}
+                    title={t("sell") || "Продать"}
+                    style={{
+                      width: "32px",
+                      height: "32px",
+                      borderRadius: "50%",
+                      border: `1px solid ${colors.border}`,
+                      background: isDark ? "rgba(17,24,39,0.85)" : "rgba(255,255,255,0.9)",
+                      color: colors.text,
+                      cursor: "pointer",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      boxShadow: "0 1px 4px rgba(0,0,0,0.25)",
+                    }}
+                  >
+                    {/* Кастомный line-style доллар (не стоковый эмодзи) — в
+                        стилистике остальных SVG-иконок проекта. По центру
+                        картинки (120px): (120-32)/2 = 44px, равный гэп 8px
+                        до 📤 слева и 🌐 справа. */}
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <line x1="12" y1="2" x2="12" y2="22" />
+                      <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" />
+                    </svg>
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -6235,6 +6514,226 @@ const ProfileWidget: React.FC = () => {
                   : t("transferButton") || "Передать"}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Модалка одиночной продажи (UX юзера 2026-12-20): инпут цены в GRAM
+          + «Выставить на продажу». Паттерн transfer-модалки. */}
+      {saleModalSubdomain && (
+        <div
+          style={{
+            position: "fixed", top: 0, left: 0, right: 0, bottom: 0,
+            backgroundColor: isDark ? "rgba(0, 0, 0, 0.7)" : "rgba(0, 0, 0, 0.5)",
+            zIndex: 10000, display: "flex", alignItems: "center", justifyContent: "center", padding: "20px",
+          }}
+          onClick={() => { if (!saleBusy) closeSaleModal(); }}
+        >
+          <div
+            style={{
+              backgroundColor: colors.background, borderRadius: "16px", padding: "24px",
+              maxWidth: "380px", width: "100%", border: `1px solid ${colors.border}`,
+              boxShadow: `0 10px 40px ${colors.shadow}`,
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ textAlign: "center", marginBottom: "12px", color: colors.primary }}>
+              <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <line x1="12" y1="2" x2="12" y2="22" />
+                <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" />
+              </svg>
+            </div>
+            <h3 style={{ margin: "0 0 12px 0", fontSize: "17px", fontWeight: 700, color: colors.text, textAlign: "center", fontFamily: "monospace" }}>
+              {t("saleModalTitle") || "Продать субдомен"}
+            </h3>
+            <p style={{ margin: "0 0 8px 0", fontSize: "13px", color: colors.text, textAlign: "center", fontWeight: 700 }}>
+              {decodeDomainForDisplay(saleModalSubdomain.name)}
+            </p>
+            <p style={{ margin: "0 0 16px 0", fontSize: "13px", color: colors.text, opacity: 0.85, lineHeight: 1.5, textAlign: "center" }}>
+              {t("saleModalText") || "NFT перейдёт в контракт продажи и будет выставлен в вашем Market. Покупатель заплатит указанную цену — контракт сам передаст ему NFT и выплатит вам сумму. Комиссия 0%."}
+            </p>
+            <input
+              type="text"
+              inputMode="decimal"
+              placeholder={t("salePricePlaceholder") || "Цена в TON (GRAM)"}
+              value={salePriceInput}
+              onChange={(e) => setSalePriceInput(e.target.value)}
+              style={{
+                width: "100%", boxSizing: "border-box", padding: "10px 12px", borderRadius: "10px",
+                border: `1px solid ${colors.border}`, background: colors.secondaryBg, color: colors.text,
+                fontSize: "13px", fontFamily: "monospace", marginBottom: "8px",
+              }}
+            />
+            <p style={{ margin: "0 0 16px 0", fontSize: "11px", color: colors.text, opacity: 0.6, textAlign: "center" }}>
+              {t("saleMinPrice") || "Минимальная цена"}: {MIN_SALE_PRICE_TON} TON
+            </p>
+            <div style={{ display: "flex", gap: "10px" }}>
+              <button
+                onClick={closeSaleModal}
+                disabled={saleBusy}
+                style={{
+                  flex: 1, padding: "12px", borderRadius: "10px", border: `1px solid ${colors.border}`,
+                  background: "transparent", color: colors.text, fontSize: "14px", fontWeight: 600,
+                  cursor: saleBusy ? "default" : "pointer", opacity: saleBusy ? 0.5 : 1,
+                }}
+              >
+                {t("cancel") || "Отмена"}
+              </button>
+              <button
+                onClick={handleSingleSaleList}
+                disabled={saleBusy || !salePriceInput}
+                style={{
+                  flex: 1, padding: "12px", borderRadius: "10px", border: "none",
+                  background: saleBusy ? colors.border : colors.primary, color: "#FFFFFF",
+                  fontSize: "14px", fontWeight: 700, cursor: saleBusy ? "default" : "pointer",
+                }}
+              >
+                {saleBusy ? (t("processing") || "Отправка...") : (t("saleListButton") || "Выставить на продажу")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Модалка массовой продажи комплекта: список выбранных + название + цена. */}
+      {bulkSaleModalOpen && (
+        <div
+          style={{
+            position: "fixed", top: 0, left: 0, right: 0, bottom: 0,
+            backgroundColor: isDark ? "rgba(0, 0, 0, 0.7)" : "rgba(0, 0, 0, 0.5)",
+            zIndex: 10000, display: "flex", alignItems: "center", justifyContent: "center", padding: "20px",
+          }}
+          onClick={() => { if (!bulkSaleBusy) closeBulkSaleModal(); }}
+        >
+          <div
+            style={{
+              backgroundColor: colors.background, borderRadius: "16px", padding: "24px",
+              maxWidth: "380px", width: "100%", border: `1px solid ${colors.border}`,
+              boxShadow: `0 10px 40px ${colors.shadow}`,
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ textAlign: "center", marginBottom: "12px", color: colors.primary }}>
+              <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <line x1="12" y1="2" x2="12" y2="22" />
+                <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" />
+              </svg>
+            </div>
+            <h3 style={{ margin: "0 0 12px 0", fontSize: "17px", fontWeight: 700, color: colors.text, textAlign: "center", fontFamily: "monospace" }}>
+              {t("bulkSaleModalTitle") || "Продать комплектом"}
+            </h3>
+            {!bulkSaleProgress && (
+              <p style={{ margin: "0 0 8px 0", fontSize: "13px", color: colors.text, textAlign: "center", fontWeight: 700 }}>
+                {t("bulkTransferSelectedLabel") || "Выбрано"}: {bulkSelectedAddresses.size}
+              </p>
+            )}
+            <div style={{ maxHeight: "120px", overflowY: "auto", marginBottom: "12px", border: `1px solid ${colors.border}`, borderRadius: "10px", padding: "4px" }}>
+              {subdomains.filter((s) => bulkSelectedAddresses.has(s.address)).map((s) => (
+                <div key={s.address} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", padding: "6px 8px", fontSize: "12px", color: colors.text, fontFamily: "monospace" }}>
+                  <span style={{ wordBreak: "break-word" as const }}>{decodeDomainForDisplay(s.name)}</span>
+                  <button
+                    onClick={() => toggleBulkSelected(s.address)}
+                    disabled={bulkSaleBusy}
+                    title={t("cancel") || "Убрать"}
+                    style={{ flexShrink: 0, width: "20px", height: "20px", borderRadius: "50%", border: `1px solid ${colors.border}`, background: "transparent", color: colors.text, cursor: bulkSaleBusy ? "default" : "pointer", display: "flex", alignItems: "center", justifyContent: "center", fontSize: "11px", lineHeight: 1 }}
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+            </div>
+            <input
+              type="text"
+              placeholder={t("bulkSaleNamePlaceholder") || "Название коллекции"}
+              value={bulkSaleNameInput}
+              onChange={(e) => setBulkSaleNameInput(e.target.value)}
+              maxLength={64}
+              style={{ width: "100%", boxSizing: "border-box", padding: "10px 12px", borderRadius: "10px", border: `1px solid ${colors.border}`, background: colors.secondaryBg, color: colors.text, fontSize: "13px", fontFamily: "monospace", marginBottom: "8px" }}
+            />
+            <input
+              type="text"
+              inputMode="decimal"
+              placeholder={t("salePricePlaceholder") || "Цена в TON (GRAM)"}
+              value={bulkSalePriceInput}
+              onChange={(e) => setBulkSalePriceInput(e.target.value)}
+              style={{ width: "100%", boxSizing: "border-box", padding: "10px 12px", borderRadius: "10px", border: `1px solid ${colors.border}`, background: colors.secondaryBg, color: colors.text, fontSize: "13px", fontFamily: "monospace", marginBottom: "8px" }}
+            />
+            <p style={{ margin: "0 0 16px 0", fontSize: "11px", color: colors.text, opacity: 0.6, textAlign: "center" }}>
+              {t("saleMinPrice") || "Минимальная цена"}: {MIN_SALE_PRICE_TON} TON · {t("bulkSaleMaxItems") || "максимум"} {BULK_SALE_MAX_ITEMS}
+            </p>
+            {bulkSaleProgress && (
+              <p style={{ margin: "0 0 16px 0", fontSize: "12px", color: colors.text, opacity: 0.8, textAlign: "center" }}>
+                {t("bulkTransferSendingLabel") || "Отправка"}: {bulkSaleProgress.done}/{bulkSaleProgress.total}
+              </p>
+            )}
+            <div style={{ display: "flex", gap: "10px" }}>
+              <button
+                onClick={closeBulkSaleModal}
+                disabled={bulkSaleBusy}
+                style={{ flex: 1, padding: "12px", borderRadius: "10px", border: `1px solid ${colors.border}`, background: "transparent", color: colors.text, fontSize: "14px", fontWeight: 600, cursor: bulkSaleBusy ? "default" : "pointer", opacity: bulkSaleBusy ? 0.5 : 1 }}
+              >
+                {t("cancel") || "Отмена"}
+              </button>
+              <button
+                onClick={handleBulkSaleList}
+                disabled={bulkSaleBusy || !bulkSaleNameInput || !bulkSalePriceInput}
+                style={{ flex: 1, padding: "12px", borderRadius: "10px", border: "none", background: bulkSaleBusy ? colors.border : colors.primary, color: "#FFFFFF", fontSize: "14px", fontWeight: 700, cursor: bulkSaleBusy ? "default" : "pointer" }}
+              >
+                {bulkSaleBusy ? (t("processing") || "Отправка...") : (t("saleListButton") || "Выставить на продажу")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Модалка успеха после верифицированной транзакции: аватар + название +
+          цена + «Посмотреть в маркете» + «Готово» (UX юзера 2026-12-20). */}
+      {saleSuccess && (
+        <div
+          style={{
+            position: "fixed", top: 0, left: 0, right: 0, bottom: 0,
+            backgroundColor: isDark ? "rgba(0, 0, 0, 0.7)" : "rgba(0, 0, 0, 0.5)",
+            zIndex: 10000, display: "flex", alignItems: "center", justifyContent: "center", padding: "20px",
+          }}
+          onClick={() => setSaleSuccess(null)}
+        >
+          <div
+            style={{ backgroundColor: colors.background, borderRadius: "16px", padding: "24px", maxWidth: "380px", width: "100%", border: `1px solid ${colors.border}`, boxShadow: `0 10px 40px ${colors.shadow}`, textAlign: "center" }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {saleSuccess.imgUri ? (
+              <img
+                src={saleSuccess.imgUri}
+                alt={saleSuccess.name}
+                style={{ width: "96px", height: "96px", objectFit: "contain", borderRadius: "12px", margin: "0 auto 12px", display: "block", backgroundColor: colors.secondaryBg }}
+              />
+            ) : (
+              <div style={{ fontSize: "40px", marginBottom: "12px" }}>✅</div>
+            )}
+            <p style={{ margin: "0 0 8px 0", fontSize: "15px", fontWeight: 700, color: colors.text, wordBreak: "break-word" }}>
+              {decodeDomainForDisplay(saleSuccess.name)}
+            </p>
+            <p style={{ margin: "0 0 16px 0", fontSize: "13px", color: colors.text, opacity: 0.85, lineHeight: 1.5 }}>
+              {saleSuccess.kind === "bulk"
+                ? `${t("bulkSaleSuccessText") || "Комплект выставлен на продажу"} (${saleSuccess.count}): ${saleSuccess.price} GRAM`
+                : `${t("saleSuccessText") || "Выставлен на продажу за"} ${saleSuccess.price} GRAM`}
+            </p>
+            <button
+              onClick={() => {
+                setSaleSuccess(null);
+                setIsExpanded(false);
+                setTimeout(() => navigateHash(`/#/market`), 300);
+              }}
+              style={{ display: "block", width: "100%", padding: "12px", borderRadius: "10px", border: `1px solid ${colors.primary}`, background: "transparent", color: colors.primary, fontSize: "14px", fontWeight: 700, cursor: "pointer", marginBottom: "10px" }}
+            >
+              {t("saleViewInMarket") || "Посмотреть в маркете"}
+            </button>
+            <button
+              onClick={() => setSaleSuccess(null)}
+              style={{ display: "block", width: "100%", padding: "12px", borderRadius: "10px", border: "none", background: colors.primary, color: "#FFFFFF", fontSize: "14px", fontWeight: 700, cursor: "pointer" }}
+            >
+              {t("done") || "Готово"}
+            </button>
           </div>
         </div>
       )}
@@ -7461,6 +7960,22 @@ const ProfileWidget: React.FC = () => {
                               }}
                             >
                               {t("transferButton") || "Передать"}
+                            </button>
+                            <button
+                              onClick={openBulkSaleModal}
+                              disabled={bulkSelectedAddresses.size === 0}
+                              style={{
+                                padding: "8px 12px",
+                                borderRadius: "8px",
+                                border: "none",
+                                background: bulkSelectedAddresses.size === 0 ? colors.border : colors.primary,
+                                color: "#FFFFFF",
+                                fontSize: "12px",
+                                fontWeight: 700,
+                                cursor: bulkSelectedAddresses.size === 0 ? "default" : "pointer",
+                              }}
+                            >
+                              {t("bulkSaleButton") || "Выставить на продажу"}
                             </button>
                           </div>
                         </div>

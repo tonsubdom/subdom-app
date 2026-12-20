@@ -100,6 +100,11 @@ const DeeplinkHandler: React.FC = () => {
           const queryParams = new URLSearchParams();
           if (params.zone) queryParams.set('zone', params.zone);
           if (params.subdomain) queryParams.set('subdomain', params.subdomain);
+          // Диплинк из bot-уведомления о продаже: sale=<id> (одиночный
+          // листинг) / set=<id> (комплект) — MarketPage читает их и
+          // подсвечивает нужный листинг в под-табе Соло/Наборы.
+          if (params.sale) queryParams.set('sale', params.sale);
+          if (params.set) queryParams.set('set', params.set);
 
           const queryString = queryParams.toString();
           navigate(`/market${queryString ? `?${queryString}` : ''}`);

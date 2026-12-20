@@ -19,6 +19,7 @@ import { track } from '@/utils/analytics';
 import { decodeDomainForDisplay, isPunycodeEncoded } from '@/utils/domainPunycode';
 import { cleanZoneDisplayName } from '@/services/blockchainItems/blockchain-items-utils';
 import { BeneficiariesTab } from './BeneficiariesTab';
+import { SubdomainSalesTab } from './SubdomainSalesTab';
 
 // Типы для табов
 type TabType = 'subdomains' | 'nft-wrappers' | 'beneficiaries';
@@ -335,6 +336,11 @@ const MarketPage: React.FC = () => {
 
   // Состояния
   const [activeTab, setActiveTab] = useState<TabType>('subdomains');
+  // Под-табы вкладки «Субдомены» (Kanban 2026-12-06): «Соло» — одиночные
+  // листинги продажи + существующий каталог, «Наборы» — комплекты bulk-sale.
+  const [subdomainsSubTab, setSubdomainsSubTab] = useState<'solo' | 'sets'>('solo');
+  // id листинга для подсветки/скролла при переходе по диплинку из bot-уведомления.
+  const [saleHighlightId, setSaleHighlightId] = useState<number | null>(null);
   const [marketItems, setMarketItems] = useState<MarketItem[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
@@ -427,6 +433,20 @@ const MarketPage: React.FC = () => {
       const domain = params.subdomain ? `${params.subdomain}.${params.zone}` : params.zone;
       console.log(`✅ Переход с конкретного завершённого аукциона: ${domain}`);
       setSearchQuery(domain);
+    }
+
+    // Диплинк из bot-уведомления о продаже (sale=<id> — одиночный листинг,
+    // set=<id> — комплект): открываем «Субдомены», нужный под-таб и
+    // подсвечиваем/скроллим к конкретному листингу.
+    if (route === '/market' && (params.sale || params.set)) {
+      setActiveTab('subdomains');
+      if (params.set) {
+        setSubdomainsSubTab('sets');
+        setSaleHighlightId(Number(params.set));
+      } else {
+        setSubdomainsSubTab('solo');
+        setSaleHighlightId(Number(params.sale));
+      }
     }
   }, [launchParams.startParam]);
 
@@ -811,8 +831,49 @@ const MarketPage: React.FC = () => {
             </p>
             <BeneficiariesTab colors={colors} isTestnet={isTestnet} t={t} walletAddress={wallet?.account?.address} />
           </>
+        ) : activeTab === 'subdomains' && subdomainsSubTab === 'sets' ? (
+          <>
+            <div style={{ display: 'flex', gap: '8px', marginBottom: '14px' }}>
+              {(['solo', 'sets'] as const).map((st) => (
+                <button
+                  key={st}
+                  onClick={() => { setSubdomainsSubTab(st); setSaleHighlightId(null); }}
+                  style={{
+                    flex: 1, padding: '8px 12px', borderRadius: '8px', fontSize: '13px', fontWeight: 600, cursor: 'pointer',
+                    border: `1px solid ${subdomainsSubTab === st ? colors.primary : colors.border}`,
+                    background: subdomainsSubTab === st ? colors.primary : 'transparent',
+                    color: subdomainsSubTab === st ? '#FFFFFF' : colors.text,
+                  }}
+                >
+                  {st === 'solo' ? (t('marketSubTabSolo') || 'Соло') : (t('marketSubTabSets') || 'Наборы')}
+                </button>
+              ))}
+            </div>
+            <SubdomainSalesTab colors={colors} isTestnet={isTestnet} t={t} walletAddress={wallet?.account?.address} mode="sets" highlightId={saleHighlightId} />
+          </>
         ) : (
         <>
+        {activeTab === 'subdomains' && (
+          <div style={{ display: 'flex', gap: '8px', marginBottom: '14px' }}>
+            {(['solo', 'sets'] as const).map((st) => (
+              <button
+                key={st}
+                onClick={() => { setSubdomainsSubTab(st); setSaleHighlightId(null); }}
+                style={{
+                  flex: 1, padding: '8px 12px', borderRadius: '8px', fontSize: '13px', fontWeight: 600, cursor: 'pointer',
+                  border: `1px solid ${subdomainsSubTab === st ? colors.primary : colors.border}`,
+                  background: subdomainsSubTab === st ? colors.primary : 'transparent',
+                  color: subdomainsSubTab === st ? '#FFFFFF' : colors.text,
+                }}
+              >
+                {st === 'solo' ? (t('marketSubTabSolo') || 'Соло') : (t('marketSubTabSets') || 'Наборы')}
+              </button>
+            ))}
+          </div>
+        )}
+        {activeTab === 'subdomains' && subdomainsSubTab === 'solo' && (
+          <SubdomainSalesTab colors={colors} isTestnet={isTestnet} t={t} walletAddress={wallet?.account?.address} mode="solo" highlightId={saleHighlightId} />
+        )}
         {/* ФИКСИРОВАННЫЙ ВЕРХНИЙ БЛОК с поиском, фильтрами и статистикой */}
         <div 
           ref={headerRef}

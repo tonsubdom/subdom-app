@@ -1,0 +1,6 @@
+const int workchain             = 0;
+const int min_tons_for_storage  = 50000000;  ;; 0.05 TON — тот же резерв, что в escrow/collection
+const int min_price             = 500000000; ;; 0.5 TON — цена всего комплекта (решение от 2026-12-20)
+const int nft_transfer_amount   = 50000000;  ;; 0.05 TON на каждый исходящий TEP-62 transfer
+const int min_buy_gas           = 100000000; ;; 0.1 TON сверх цены и N*transfer — запас на комиссии; излишек возвращается покупателю
+const int max_items             = 16;        ;; предел комплекта (Kanban 2026-11-07)

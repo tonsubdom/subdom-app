@@ -1221,6 +1221,166 @@ async updateSubdomainOwner(id: number, ownerAddress: string): Promise<Subdomain>
     }
   }
 
+  // ========== MARKET -> СУБДОМЕНЫ (продажа, single-sale/bulk-sale) ==========
+  // Реестр-витрина наших контрактов продажи (покупка атомарна ончейн,
+  // резервации нет). Адреса нормализуются в raw+lowercase, как у бенефициарства.
+
+  async createSubdomainSaleListing(data: {
+    saleAddress: string;
+    itemAddress: string;
+    itemName: string;
+    sellerAddress: string;
+    priceTon: number;
+    dealId?: string;
+    saleTxHash?: string;
+  }): Promise<{ success: boolean; data?: any; alreadyListed?: boolean; message?: string }> {
+    try {
+      const payload = {
+        ...data,
+        saleAddress: normalizeAddress(data.saleAddress),
+        itemAddress: normalizeAddress(data.itemAddress),
+        sellerAddress: normalizeAddress(data.sellerAddress),
+      };
+      const response = await fetch(this.addNetworkParam(`${this.baseUrl}/api/market/subdomain/listings`), {
+        method: 'POST',
+        headers: this.getHeaders(),
+        body: JSON.stringify(payload),
+      });
+      const json = await response.json();
+      if (!response.ok) return { success: false, message: json?.message || `HTTP error! status: ${response.status}` };
+      return json;
+    } catch (error: any) {
+      console.error('Error creating subdomain sale listing:', error);
+      return { success: false, message: error.message };
+    }
+  }
+
+  async getSubdomainSaleListings(params: { status?: string; sellerAddress?: string; itemAddress?: string } = {}): Promise<{ success: boolean; data?: any[]; message?: string }> {
+    try {
+      const query = new URLSearchParams();
+      if (params.status) query.set('status', params.status);
+      if (params.sellerAddress) query.set('sellerAddress', normalizeAddress(params.sellerAddress));
+      if (params.itemAddress) query.set('itemAddress', normalizeAddress(params.itemAddress));
+      const qs = query.toString();
+      const response = await fetch(this.addNetworkParam(`${this.baseUrl}/api/market/subdomain/listings${qs ? `?${qs}` : ''}`), { headers: this.getHeaders() });
+      if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+      return await response.json();
+    } catch (error: any) {
+      console.error('Error fetching subdomain sale listings:', error);
+      return { success: false, message: error.message };
+    }
+  }
+
+  async cancelSubdomainSaleListing(id: number, sellerAddress: string): Promise<{ success: boolean; data?: any; message?: string }> {
+    try {
+      const response = await fetch(this.addNetworkParam(`${this.baseUrl}/api/market/subdomain/listings/${id}/cancel`), {
+        method: 'POST',
+        headers: this.getHeaders(),
+        body: JSON.stringify({ sellerAddress: normalizeAddress(sellerAddress) }),
+      });
+      const json = await response.json();
+      if (!response.ok) return { success: false, message: json?.message || `HTTP error! status: ${response.status}` };
+      return json;
+    } catch (error: any) {
+      console.error('Error cancelling subdomain sale listing:', error);
+      return { success: false, message: error.message };
+    }
+  }
+
+  async markSubdomainSaleSold(id: number, buyerAddress: string, purchaseTxHash?: string): Promise<{ success: boolean; data?: any; message?: string }> {
+    try {
+      const response = await fetch(this.addNetworkParam(`${this.baseUrl}/api/market/subdomain/listings/${id}/mark-sold`), {
+        method: 'POST',
+        headers: this.getHeaders(),
+        body: JSON.stringify({ buyerAddress: normalizeAddress(buyerAddress), purchaseTxHash }),
+      });
+      const json = await response.json();
+      if (!response.ok) return { success: false, message: json?.message || `HTTP error! status: ${response.status}` };
+      return json;
+    } catch (error: any) {
+      console.error('Error marking subdomain sale sold:', error);
+      return { success: false, message: error.message };
+    }
+  }
+
+  async createBulkSaleListing(data: {
+    saleAddress: string;
+    name: string;
+    sellerAddress: string;
+    priceTon: number;
+    itemAddresses: string[];
+    itemNames?: string[];
+    dealId?: string;
+    saleTxHash?: string;
+  }): Promise<{ success: boolean; data?: any; alreadyListed?: boolean; message?: string }> {
+    try {
+      const payload = {
+        ...data,
+        saleAddress: normalizeAddress(data.saleAddress),
+        sellerAddress: normalizeAddress(data.sellerAddress),
+        itemAddresses: data.itemAddresses.map((a) => normalizeAddress(a)),
+      };
+      const response = await fetch(this.addNetworkParam(`${this.baseUrl}/api/market/bulk/listings`), {
+        method: 'POST',
+        headers: this.getHeaders(),
+        body: JSON.stringify(payload),
+      });
+      const json = await response.json();
+      if (!response.ok) return { success: false, message: json?.message || `HTTP error! status: ${response.status}` };
+      return json;
+    } catch (error: any) {
+      console.error('Error creating bulk sale listing:', error);
+      return { success: false, message: error.message };
+    }
+  }
+
+  async getBulkSaleListings(params: { status?: string; sellerAddress?: string } = {}): Promise<{ success: boolean; data?: any[]; message?: string }> {
+    try {
+      const query = new URLSearchParams();
+      if (params.status) query.set('status', params.status);
+      if (params.sellerAddress) query.set('sellerAddress', normalizeAddress(params.sellerAddress));
+      const qs = query.toString();
+      const response = await fetch(this.addNetworkParam(`${this.baseUrl}/api/market/bulk/listings${qs ? `?${qs}` : ''}`), { headers: this.getHeaders() });
+      if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+      return await response.json();
+    } catch (error: any) {
+      console.error('Error fetching bulk sale listings:', error);
+      return { success: false, message: error.message };
+    }
+  }
+
+  async cancelBulkSaleListing(id: number, sellerAddress: string): Promise<{ success: boolean; data?: any; message?: string }> {
+    try {
+      const response = await fetch(this.addNetworkParam(`${this.baseUrl}/api/market/bulk/listings/${id}/cancel`), {
+        method: 'POST',
+        headers: this.getHeaders(),
+        body: JSON.stringify({ sellerAddress: normalizeAddress(sellerAddress) }),
+      });
+      const json = await response.json();
+      if (!response.ok) return { success: false, message: json?.message || `HTTP error! status: ${response.status}` };
+      return json;
+    } catch (error: any) {
+      console.error('Error cancelling bulk sale listing:', error);
+      return { success: false, message: error.message };
+    }
+  }
+
+  async markBulkSaleSold(id: number, buyerAddress: string, purchaseTxHash?: string): Promise<{ success: boolean; data?: any; message?: string }> {
+    try {
+      const response = await fetch(this.addNetworkParam(`${this.baseUrl}/api/market/bulk/listings/${id}/mark-sold`), {
+        method: 'POST',
+        headers: this.getHeaders(),
+        body: JSON.stringify({ buyerAddress: normalizeAddress(buyerAddress), purchaseTxHash }),
+      });
+      const json = await response.json();
+      if (!response.ok) return { success: false, message: json?.message || `HTTP error! status: ${response.status}` };
+      return json;
+    } catch (error: any) {
+      console.error('Error marking bulk sale sold:', error);
+      return { success: false, message: error.message };
+    }
+  }
+
   async linkTelegramAccount(walletAddress: string, initDataRaw: string): Promise<{ success: boolean; message?: string }> {
     try {
       const response = await fetch(this.addNetworkParam(`${this.baseUrl}/api/users/link-telegram`), {

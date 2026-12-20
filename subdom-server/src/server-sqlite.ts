@@ -544,6 +544,56 @@ const initializeDatabase = (db: SqliteDatabase) => {
     CREATE INDEX IF NOT EXISTS idx_beneficiary_offers_buyer ON beneficiary_offers(buyerAddress);
     CREATE INDEX IF NOT EXISTS idx_beneficiary_offers_seller ON beneficiary_offers(sellerAddress);
 
+    -- Продажа субдоменов (наши контракты single-sale/bulk-sale, решение
+    -- 2026-12-20). В отличие от бенефициарства (P2P + эскроу + резервация),
+    -- покупка здесь атомарна ончейн (op::buy custody-контракта) — бэкенд
+    -- это реестр-витрина, статусы зеркалят чейн после верифицированных
+    -- транзакций (TransactionService.sendTransaction, verifyBlockchain).
+    -- Резервация не нужна: double-buy отсекает сам контракт (status guard).
+    -- saleAddress/itemAddress/sellerAddress — raw+lowercase (normalizeAddress
+    -- на фронте), сравнение через LOWER(). priceTon >= 0.5 (min_price контракта).
+    CREATE TABLE IF NOT EXISTS subdomain_sale_listings (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      saleAddress TEXT NOT NULL,
+      itemAddress TEXT NOT NULL,
+      itemName TEXT NOT NULL,
+      sellerAddress TEXT NOT NULL,
+      priceTon REAL NOT NULL,
+      dealId TEXT,
+      status TEXT DEFAULT 'pending',
+      buyerAddress TEXT,
+      saleTxHash TEXT,
+      purchaseTxHash TEXT,
+      createdAt TEXT DEFAULT CURRENT_TIMESTAMP,
+      updatedAt TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_subdomain_sale_listings_item ON subdomain_sale_listings(itemAddress);
+    CREATE INDEX IF NOT EXISTS idx_subdomain_sale_listings_seller ON subdomain_sale_listings(sellerAddress);
+    CREATE INDEX IF NOT EXISTS idx_subdomain_sale_listings_sale ON subdomain_sale_listings(saleAddress);
+
+    -- Комплекты (bulk-sale, до 16 NFT любых зон). name — пользовательское
+    -- название витрины (1-64 символа, мягче DNS-лейбла). itemAddresses/
+    -- itemNames — JSON-массивы raw-адресов и имён для грид-сетки витрины.
+    -- Название и состав хранятся только в бэкенде (on-chain не нужно).
+    CREATE TABLE IF NOT EXISTS bulk_sale_listings (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      saleAddress TEXT NOT NULL,
+      name TEXT NOT NULL,
+      sellerAddress TEXT NOT NULL,
+      priceTon REAL NOT NULL,
+      itemAddresses TEXT NOT NULL,
+      itemNames TEXT,
+      dealId TEXT,
+      status TEXT DEFAULT 'pending',
+      buyerAddress TEXT,
+      saleTxHash TEXT,
+      purchaseTxHash TEXT,
+      createdAt TEXT DEFAULT CURRENT_TIMESTAMP,
+      updatedAt TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_bulk_sale_listings_seller ON bulk_sale_listings(sellerAddress);
+    CREATE INDEX IF NOT EXISTS idx_bulk_sale_listings_sale ON bulk_sale_listings(saleAddress);
+
     -- Привязка кошелёк->Telegram chat_id для личных уведомлений (пришёл
     -- оффер и т.п.) — без неё у бота нет ЛС с произвольным кошельком.
     -- chat_id подтверждается через Telegram WebApp initData (см.
@@ -5211,6 +5261,235 @@ app.post('/api/market/beneficiary/listings/:id/cancel', (req, res) => {
   }
 });
 
+// ========== MARKET -> СУБДОМЕНЫ (продажа, наши single-sale/bulk-sale контракты) ==========
+// Реестр-витрина листингов продажи субдоменов. Покупка атомарна ончейн
+// (op::buy), поэтому резервации/эскроу нет — статусы обновляются клиентом
+// после верифицированных транзакций. Адреса raw+lowercase (normalizeAddress).
+
+const MIN_SUBDOMAIN_SALE_PRICE_TON = 0.5; // зеркало min_price в контрактах
+
+// Валидация названия комплекта: мягче DNS-лейбла (свободное имя витрины),
+// но не пустое и без управляющих символов (Kanban 2026-12-06 п.4).
+function sanitizeBulkSetName(raw: any): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (trimmed.length < 1 || trimmed.length > 64) return null;
+  if (/[\u0000-\u001f]/.test(trimmed)) return null;
+  return trimmed;
+}
+
+// --- Одиночные листинги (single-sale) ---
+
+app.post('/api/market/subdomain/listings', (req, res) => {
+  try {
+    const { saleAddress, itemAddress, itemName, sellerAddress, priceTon, dealId, saleTxHash } = req.body;
+    const db = req.db;
+    if (!saleAddress || !itemAddress || !itemName || !sellerAddress || priceTon === undefined) {
+      return res.status(400).json({ success: false, message: 'saleAddress, itemAddress, itemName, sellerAddress и priceTon обязательны' });
+    }
+    const price = Number(priceTon);
+    if (!Number.isFinite(price) || price < MIN_SUBDOMAIN_SALE_PRICE_TON) {
+      return res.status(400).json({ success: false, message: `priceTon должен быть >= ${MIN_SUBDOMAIN_SALE_PRICE_TON}` });
+    }
+    const normalizedSale = String(saleAddress).toLowerCase();
+    const existing = db.prepare(`SELECT * FROM subdomain_sale_listings WHERE LOWER(saleAddress) = ?`).get(normalizedSale);
+    if (existing) {
+      return res.json({ success: true, data: existing, alreadyListed: true });
+    }
+    const created = db.prepare(`
+      INSERT INTO subdomain_sale_listings (saleAddress, itemAddress, itemName, sellerAddress, priceTon, dealId, saleTxHash)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      RETURNING *
+    `).get(
+      normalizedSale,
+      String(itemAddress).toLowerCase(),
+      String(itemName),
+      String(sellerAddress).toLowerCase(),
+      price,
+      dealId != null ? String(dealId) : null,
+      saleTxHash || null
+    );
+    // Листинг регистрируется как 'pending'. Активацию (status='active') и
+    // уведомление в бота делает автономный sweeper (sweepSaleListings) после
+    // независимой ончейн-проверки get_sale_data — чтобы уведомление не
+    // зависело от возврата юзера в UI после кошелька.
+    return res.json({ success: true, data: created });
+  } catch (error) {
+    console.error('❌ Ошибка при создании листинга продажи субдомена:', error);
+    return res.status(500).json({ success: false, message: 'Внутренняя ошибка сервера' });
+  }
+});
+
+app.get('/api/market/subdomain/listings', (req, res) => {
+  try {
+    const db = req.db;
+    const status = typeof req.query.status === 'string' ? req.query.status : null;
+    const sellerAddress = typeof req.query.sellerAddress === 'string' ? req.query.sellerAddress.toLowerCase() : null;
+    const itemAddress = typeof req.query.itemAddress === 'string' ? req.query.itemAddress.toLowerCase() : null;
+    const conditions: string[] = [];
+    const params: any[] = [];
+    if (status) { conditions.push('status = ?'); params.push(status); }
+    if (sellerAddress) { conditions.push('LOWER(sellerAddress) = ?'); params.push(sellerAddress); }
+    if (itemAddress) { conditions.push('LOWER(itemAddress) = ?'); params.push(itemAddress); }
+    const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+    const rows = db.prepare(`SELECT * FROM subdomain_sale_listings ${where} ORDER BY createdAt DESC`).all(...params);
+    return res.json({ success: true, data: rows });
+  } catch (error) {
+    console.error('❌ Ошибка при получении листингов продажи субдоменов:', error);
+    return res.status(500).json({ success: false, message: 'Внутренняя ошибка сервера' });
+  }
+});
+
+app.post('/api/market/subdomain/listings/:id/cancel', (req, res) => {
+  try {
+    const { id } = req.params;
+    const { sellerAddress } = req.body;
+    const db = req.db;
+    const listing = db.prepare('SELECT * FROM subdomain_sale_listings WHERE id = ?').get(id) as any;
+    if (!listing) return res.status(404).json({ success: false, message: 'Листинг не найден' });
+    if (String(listing.sellerAddress).toLowerCase() !== String(sellerAddress || '').toLowerCase()) {
+      return res.status(403).json({ success: false, message: 'Отменить листинг может только продавец' });
+    }
+    if (listing.status !== 'active') {
+      return res.status(409).json({ success: false, message: 'Листинг уже продан или отменён' });
+    }
+    const updated = db.prepare(`UPDATE subdomain_sale_listings SET status = 'cancelled', updatedAt = CURRENT_TIMESTAMP WHERE id = ? RETURNING *`).get(id);
+    return res.json({ success: true, data: updated });
+  } catch (error) {
+    console.error('❌ Ошибка при отмене листинга продажи субдомена:', error);
+    return res.status(500).json({ success: false, message: 'Внутренняя ошибка сервера' });
+  }
+});
+
+app.post('/api/market/subdomain/listings/:id/mark-sold', (req, res) => {
+  try {
+    const { id } = req.params;
+    const { buyerAddress, purchaseTxHash } = req.body;
+    const db = req.db;
+    const listing = db.prepare('SELECT * FROM subdomain_sale_listings WHERE id = ?').get(id) as any;
+    if (!listing) return res.status(404).json({ success: false, message: 'Листинг не найден' });
+    if (listing.status !== 'active') {
+      return res.status(409).json({ success: false, message: 'Листинг уже продан или отменён' });
+    }
+    const updated = db.prepare(`
+      UPDATE subdomain_sale_listings
+      SET status = 'sold', buyerAddress = ?, purchaseTxHash = ?, updatedAt = CURRENT_TIMESTAMP
+      WHERE id = ? RETURNING *
+    `).get(buyerAddress ? String(buyerAddress).toLowerCase() : null, purchaseTxHash || null, id);
+    return res.json({ success: true, data: updated });
+  } catch (error) {
+    console.error('❌ Ошибка при отметке продажи субдомена:', error);
+    return res.status(500).json({ success: false, message: 'Внутренняя ошибка сервера' });
+  }
+});
+
+// --- Комплекты (bulk-sale) ---
+
+app.post('/api/market/bulk/listings', (req, res) => {
+  try {
+    const { saleAddress, name, sellerAddress, priceTon, itemAddresses, itemNames, dealId, saleTxHash } = req.body;
+    const db = req.db;
+    if (!saleAddress || !sellerAddress || priceTon === undefined || !Array.isArray(itemAddresses)) {
+      return res.status(400).json({ success: false, message: 'saleAddress, sellerAddress, priceTon и itemAddresses[] обязательны' });
+    }
+    const cleanName = sanitizeBulkSetName(name);
+    if (!cleanName) {
+      return res.status(400).json({ success: false, message: 'name обязательно, 1-64 символа, без управляющих символов' });
+    }
+    const price = Number(priceTon);
+    if (!Number.isFinite(price) || price < MIN_SUBDOMAIN_SALE_PRICE_TON) {
+      return res.status(400).json({ success: false, message: `priceTon должен быть >= ${MIN_SUBDOMAIN_SALE_PRICE_TON}` });
+    }
+    if (itemAddresses.length < 1 || itemAddresses.length > 16) {
+      return res.status(400).json({ success: false, message: 'itemAddresses: от 1 до 16 адресов' });
+    }
+    const normalizedSale = String(saleAddress).toLowerCase();
+    const existing = db.prepare(`SELECT * FROM bulk_sale_listings WHERE LOWER(saleAddress) = ?`).get(normalizedSale);
+    if (existing) {
+      return res.json({ success: true, data: existing, alreadyListed: true });
+    }
+    const created = db.prepare(`
+      INSERT INTO bulk_sale_listings (saleAddress, name, sellerAddress, priceTon, itemAddresses, itemNames, dealId, saleTxHash)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      RETURNING *
+    `).get(
+      normalizedSale,
+      cleanName,
+      String(sellerAddress).toLowerCase(),
+      price,
+      JSON.stringify(itemAddresses.map((a: any) => String(a).toLowerCase())),
+      Array.isArray(itemNames) ? JSON.stringify(itemNames.map((n: any) => String(n))) : null,
+      dealId != null ? String(dealId) : null,
+      saleTxHash || null
+    );
+    return res.json({ success: true, data: created });
+  } catch (error) {
+    console.error('❌ Ошибка при создании листинга комплекта:', error);
+    return res.status(500).json({ success: false, message: 'Внутренняя ошибка сервера' });
+  }
+});
+
+app.get('/api/market/bulk/listings', (req, res) => {
+  try {
+    const db = req.db;
+    const status = typeof req.query.status === 'string' ? req.query.status : null;
+    const sellerAddress = typeof req.query.sellerAddress === 'string' ? req.query.sellerAddress.toLowerCase() : null;
+    const conditions: string[] = [];
+    const params: any[] = [];
+    if (status) { conditions.push('status = ?'); params.push(status); }
+    if (sellerAddress) { conditions.push('LOWER(sellerAddress) = ?'); params.push(sellerAddress); }
+    const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+    const rows = db.prepare(`SELECT * FROM bulk_sale_listings ${where} ORDER BY createdAt DESC`).all(...params);
+    return res.json({ success: true, data: rows });
+  } catch (error) {
+    console.error('❌ Ошибка при получении листингов комплектов:', error);
+    return res.status(500).json({ success: false, message: 'Внутренняя ошибка сервера' });
+  }
+});
+
+app.post('/api/market/bulk/listings/:id/cancel', (req, res) => {
+  try {
+    const { id } = req.params;
+    const { sellerAddress } = req.body;
+    const db = req.db;
+    const listing = db.prepare('SELECT * FROM bulk_sale_listings WHERE id = ?').get(id) as any;
+    if (!listing) return res.status(404).json({ success: false, message: 'Листинг не найден' });
+    if (String(listing.sellerAddress).toLowerCase() !== String(sellerAddress || '').toLowerCase()) {
+      return res.status(403).json({ success: false, message: 'Отменить листинг может только продавец' });
+    }
+    if (listing.status !== 'active') {
+      return res.status(409).json({ success: false, message: 'Листинг уже продан или отменён' });
+    }
+    const updated = db.prepare(`UPDATE bulk_sale_listings SET status = 'cancelled', updatedAt = CURRENT_TIMESTAMP WHERE id = ? RETURNING *`).get(id);
+    return res.json({ success: true, data: updated });
+  } catch (error) {
+    console.error('❌ Ошибка при отмене листинга комплекта:', error);
+    return res.status(500).json({ success: false, message: 'Внутренняя ошибка сервера' });
+  }
+});
+
+app.post('/api/market/bulk/listings/:id/mark-sold', (req, res) => {
+  try {
+    const { id } = req.params;
+    const { buyerAddress, purchaseTxHash } = req.body;
+    const db = req.db;
+    const listing = db.prepare('SELECT * FROM bulk_sale_listings WHERE id = ?').get(id) as any;
+    if (!listing) return res.status(404).json({ success: false, message: 'Листинг не найден' });
+    if (listing.status !== 'active') {
+      return res.status(409).json({ success: false, message: 'Листинг уже продан или отменён' });
+    }
+    const updated = db.prepare(`
+      UPDATE bulk_sale_listings
+      SET status = 'sold', buyerAddress = ?, purchaseTxHash = ?, updatedAt = CURRENT_TIMESTAMP
+      WHERE id = ? RETURNING *
+    `).get(buyerAddress ? String(buyerAddress).toLowerCase() : null, purchaseTxHash || null, id);
+    return res.json({ success: true, data: updated });
+  } catch (error) {
+    console.error('❌ Ошибка при отметке продажи комплекта:', error);
+    return res.status(500).json({ success: false, message: 'Внутренняя ошибка сервера' });
+  }
+});
+
 // --- "Запросы" (SBT Top-Chart) — Manager → вкладка "Запросы", см.
 // TrafficRequestsTab.tsx. Список всех активных SBT-субдоменов платформы с
 // количеством лайков, заявки на привязку записи от сторонних посетителей,
@@ -5925,8 +6204,106 @@ app.use((error: Error, req: express.Request, res: express.Response, next: expres
 });
 
 
+// ===== Автономный активатор листингов продажи + уведомление бота =====
+// Листинг регистрируется фронтом как 'pending' сразу при отправке транзакции.
+// Этот sweeper независимо от UI проверяет ончейн-статус sale-контракта
+// (get_sale_data) и при подтверждении активирует листинг + шлёт уведомление
+// в бота. Так уведомление не пропускается, даже если юзер ушёл в кошелёк и
+// не вернулся в приложение (см. решение юзера 2026-12-20).
+const SALE_SWEEP_INTERVAL_MS = 30000;
+const SALE_PENDING_TTL_MS = 24 * 60 * 60 * 1000; // pending без подтверждения > суток → cancelled
+let saleSweepRunning = false;
+
+// status из get_sale_data: single (seller,item,price,deal_id,status) → stack[4];
+// bulk (seller,price,deal_id,status,total,received,items) → stack[3].
+async function fetchSaleStatus(saleAddressRaw: string, isTestnet: boolean, kind: 'single' | 'bulk'): Promise<number | null> {
+  try {
+    const base = isTestnet
+      ? 'https://testnet.toncenter.com/api/v3/runGetMethod'
+      : 'https://toncenter.com/api/v3/runGetMethod';
+    const key = process.env.TONCENTER_API_KEY;
+    const apiUrl = key ? `${base}?api_key=${encodeURIComponent(key)}` : base;
+    const resp = await fetch(apiUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ address: saleAddressRaw, method: 'get_sale_data', stack: [] }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!resp.ok) return null;
+    const data: any = await resp.json();
+    const entry = data?.stack?.[kind === 'single' ? 4 : 3];
+    if (!entry || entry.type !== 'num') return null;
+    return parseInt(entry.value, 16);
+  } catch {
+    return null;
+  }
+}
+
+function saleCreatedAtMs(createdAt: string): number {
+  const t = new Date(String(createdAt).replace(' ', 'T') + 'Z').getTime();
+  return Number.isFinite(t) ? t : Date.now();
+}
+
+async function sweepSaleListings(): Promise<void> {
+  if (saleSweepRunning) return;
+  saleSweepRunning = true;
+  try {
+    const networks: Array<[SqliteDatabase, boolean]> = [[testnetDb, true], [mainnetDb, false]];
+    for (const [db, isTestnet] of networks) {
+      // --- одиночные листинги ---
+      const pendingSingle = db.prepare(`SELECT * FROM subdomain_sale_listings WHERE status = 'pending'`).all() as any[];
+      for (const row of pendingSingle) {
+        const status = await fetchSaleStatus(row.saleAddress, isTestnet, 'single');
+        if (status === 1) {
+          // Атомарный переход pending→active: уведомление шлём только если
+          // именно этот вызов выиграл переход (защита от дублей).
+          const upd = db.prepare(`UPDATE subdomain_sale_listings SET status = 'active', updatedAt = CURRENT_TIMESTAMP WHERE id = ? AND status = 'pending' RETURNING *`).get(row.id) as any;
+          if (upd && telegramBot && telegramBot.sendPublicSubdomainSaleNotification) {
+            telegramBot.sendPublicSubdomainSaleNotification(upd.itemName, upd.itemAddress, upd.sellerAddress, upd.priceTon, upd.id, isTestnet)
+              .catch((e) => console.error('❌ notify subdomain sale:', e));
+          }
+        } else if (status === 2) {
+          db.prepare(`UPDATE subdomain_sale_listings SET status = 'sold', updatedAt = CURRENT_TIMESTAMP WHERE id = ? AND status = 'pending'`).run(row.id);
+        } else if (status === 3) {
+          db.prepare(`UPDATE subdomain_sale_listings SET status = 'cancelled', updatedAt = CURRENT_TIMESTAMP WHERE id = ? AND status = 'pending'`).run(row.id);
+        } else if (Date.now() - saleCreatedAtMs(row.createdAt) > SALE_PENDING_TTL_MS) {
+          db.prepare(`UPDATE subdomain_sale_listings SET status = 'cancelled', updatedAt = CURRENT_TIMESTAMP WHERE id = ? AND status = 'pending'`).run(row.id);
+        }
+      }
+
+      // --- комплекты ---
+      const pendingBulk = db.prepare(`SELECT * FROM bulk_sale_listings WHERE status = 'pending'`).all() as any[];
+      for (const row of pendingBulk) {
+        const status = await fetchSaleStatus(row.saleAddress, isTestnet, 'bulk');
+        if (status === 1) {
+          const upd = db.prepare(`UPDATE bulk_sale_listings SET status = 'active', updatedAt = CURRENT_TIMESTAMP WHERE id = ? AND status = 'pending' RETURNING *`).get(row.id) as any;
+          if (upd && telegramBot && telegramBot.sendPublicBulkSaleNotification) {
+            let itemCount = 0;
+            try { itemCount = (JSON.parse(upd.itemAddresses) as string[]).length; } catch { itemCount = 0; }
+            telegramBot.sendPublicBulkSaleNotification(upd.name, upd.sellerAddress, upd.priceTon, itemCount, upd.id, isTestnet)
+              .catch((e) => console.error('❌ notify bulk sale:', e));
+          }
+        } else if (status === 2) {
+          db.prepare(`UPDATE bulk_sale_listings SET status = 'sold', updatedAt = CURRENT_TIMESTAMP WHERE id = ? AND status = 'pending'`).run(row.id);
+        } else if (status === 3) {
+          db.prepare(`UPDATE bulk_sale_listings SET status = 'cancelled', updatedAt = CURRENT_TIMESTAMP WHERE id = ? AND status = 'pending'`).run(row.id);
+        } else if (Date.now() - saleCreatedAtMs(row.createdAt) > SALE_PENDING_TTL_MS) {
+          db.prepare(`UPDATE bulk_sale_listings SET status = 'cancelled', updatedAt = CURRENT_TIMESTAMP WHERE id = ? AND status = 'pending'`).run(row.id);
+        }
+      }
+    }
+  } catch (error) {
+    console.error('❌ Ошибка sweeper листингов продажи:', error);
+  } finally {
+    saleSweepRunning = false;
+  }
+}
+
 // Запуск сервера
 app.listen(PORT, () => {
+  // Автономный активатор листингов продажи (см. sweepSaleListings выше).
+  setInterval(() => { sweepSaleListings().catch((e) => console.error('❌ sale sweep:', e)); }, SALE_SWEEP_INTERVAL_MS);
+  sweepSaleListings().catch((e) => console.error('❌ sale sweep (initial):', e));
   console.log(`🚀 SQLite сервер запущен на порту ${PORT}`);
   console.log(`📊 Testnet база: nft-domains-testnet.db`);
   console.log(`📊 Mainnet база: nft-domains-mainnet.db`);

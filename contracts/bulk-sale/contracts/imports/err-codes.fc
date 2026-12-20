@@ -1,0 +1,5 @@
+const int err::incorrect_workchain  = 333;
+const int err::not_seller           = 402; ;; cancel/sweep не от продавца
+const int err::wrong_status         = 404; ;; действие в неподходящем статусе (повторный buy, buy до полного сбора и т.п.)
+const int err::value_too_low        = 406; ;; msg_value buy не покрывает цену + N*transfer + газ-запас
+const int err::unknown_op_code      = 65535;
