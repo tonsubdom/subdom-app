@@ -3671,45 +3671,53 @@ const ProfileWidget: React.FC = () => {
     const apiBase = import.meta.env.VITE_API_BASE_URL || "";
     const network = isTestnet ? "testnet" : "mainnet";
     const cfg = (NETWORK_CONFIGS as any)[network];
-    const verifyFailed = t("saleVerifyFailed") || "Не удалось проверить итем on-chain";
+    // Проверка best-effort с таймаутами: definitive «не наш итем»/«не владелец»
+    // блокируют, а сетевой сбой/незаданные env-хэши НЕ блокируют отправку —
+    // контракт и так проверяет владельца ончейн (transfer throw при не-овнере).
+    // Иначе продажа молча не доходила до кошелька (живой баг 2026-12-20).
     try {
       const infoUrl = new URL(`${apiBase}/api/toncenter-proxy/${network}/api/v3/addressInformation`, window.location.origin);
       infoUrl.searchParams.append("address", itemAddress);
-      const infoResp = await fetch(infoUrl.toString());
-      if (!infoResp.ok) return verifyFailed;
-      const info = await infoResp.json();
-      const allowed = [
-        cfg?.CODE_HASHES?.PROXY_SUBDOMAIN,
-        cfg?.CODE_HASHES?.PROXY_SUBDOMAIN_NEW,
-        cfg?.CODE_HASHES?.NFT_WRAPPER,
-      ].filter(Boolean);
-      if (!info?.code_hash || !allowed.includes(info.code_hash)) {
-        return t("saleNotPlatformItem") || "Это не proxy-субдомен платформы — продажа недоступна";
+      const infoResp = await fetch(infoUrl.toString(), { signal: AbortSignal.timeout(10000) });
+      if (infoResp.ok) {
+        const info = await infoResp.json();
+        const allowed = [
+          cfg?.CODE_HASHES?.PROXY_SUBDOMAIN,
+          cfg?.CODE_HASHES?.PROXY_SUBDOMAIN_NEW,
+          cfg?.CODE_HASHES?.NFT_WRAPPER,
+        ].filter(Boolean);
+        if (allowed.length > 0 && info?.code_hash && !allowed.includes(info.code_hash)) {
+          return t("saleNotPlatformItem") || "Это не proxy-субдомен платформы — продажа недоступна";
+        }
+      } else {
+        console.warn("[sale] addressInformation not ok:", infoResp.status);
       }
+    } catch (e) {
+      console.warn("[sale] code_hash check skipped (network/timeout):", e);
+    }
 
+    try {
       const gmResp = await fetch(`${apiBase}/api/toncenter-proxy/${network}/api/v3/runGetMethod`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ address: itemAddress, method: "get_nft_data", stack: [] }),
+        signal: AbortSignal.timeout(10000),
       });
-      if (!gmResp.ok) return verifyFailed;
-      const gm = await gmResp.json();
-      const ownerEntry = gm?.stack?.[3];
-      if (!ownerEntry?.value) return verifyFailed;
-      let ownerRaw = "";
-      try {
-        ownerRaw = Cell.fromBoc(Buffer.from(ownerEntry.value, "base64"))[0]
-          .beginParse().loadAddress().toRawString().toLowerCase();
-      } catch {
-        return verifyFailed;
+      if (gmResp.ok) {
+        const gm = await gmResp.json();
+        const ownerEntry = gm?.stack?.[3];
+        if (ownerEntry?.value) {
+          const ownerRaw = Cell.fromBoc(Buffer.from(ownerEntry.value, "base64"))[0]
+            .beginParse().loadAddress().toRawString().toLowerCase();
+          if (address && ownerRaw !== Address.parse(address).toRawString().toLowerCase()) {
+            return t("saleNotOwner") || "Вы не владелец этого субдомена";
+          }
+        }
       }
-      if (!address || ownerRaw !== Address.parse(address).toRawString().toLowerCase()) {
-        return t("saleNotOwner") || "Вы не владелец этого субдомена";
-      }
-      return null;
-    } catch {
-      return verifyFailed;
+    } catch (e) {
+      console.warn("[sale] owner check skipped (network/parse):", e);
     }
+    return null;
   };
 
   const parseSalePrice = (raw: string): number | null => {
@@ -7916,9 +7924,8 @@ const ProfileWidget: React.FC = () => {
                             top: 0,
                             zIndex: 4,
                             display: "flex",
-                            alignItems: "center",
-                            justifyContent: "space-between",
-                            gap: "10px",
+                            flexDirection: "column" as const,
+                            gap: "8px",
                             padding: "10px 12px",
                             borderRadius: "10px",
                             border: `1px solid ${colors.primary}`,
@@ -7929,27 +7936,32 @@ const ProfileWidget: React.FC = () => {
                           <span style={{ fontSize: "13px", color: colors.text, fontWeight: 600 }}>
                             {t("bulkTransferSelectedLabel") || "Выбрано"}: {bulkSelectedAddresses.size}
                           </span>
-                          <div style={{ display: "flex", gap: "8px" }}>
-                            <button
-                              onClick={exitBulkSelectionMode}
-                              style={{
-                                padding: "8px 12px",
-                                borderRadius: "8px",
-                                border: `1px solid ${colors.border}`,
-                                background: "transparent",
-                                color: colors.text,
-                                fontSize: "12px",
-                                fontWeight: 600,
-                                cursor: "pointer",
-                              }}
-                            >
-                              {t("cancel") || "Отмена"}
-                            </button>
+                          {/* Порядок: Выставить на продажу (1) → Передать (2) →
+                              Отмена (3). Продажа — на всю ширину, остальные два —
+                              сеткой 2 колонки, чтобы плашка не была высокой (фидбек 2026-12-20). */}
+                          <button
+                            onClick={openBulkSaleModal}
+                            disabled={bulkSelectedAddresses.size === 0}
+                            style={{
+                              width: "100%",
+                              padding: "10px",
+                              borderRadius: "8px",
+                              border: "none",
+                              background: bulkSelectedAddresses.size === 0 ? colors.border : colors.primary,
+                              color: "#FFFFFF",
+                              fontSize: "13px",
+                              fontWeight: 700,
+                              cursor: bulkSelectedAddresses.size === 0 ? "default" : "pointer",
+                            }}
+                          >
+                            {t("bulkSaleButton") || "Выставить на продажу"}
+                          </button>
+                          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
                             <button
                               onClick={() => setBulkTransferModalOpen(true)}
                               disabled={bulkSelectedAddresses.size === 0}
                               style={{
-                                padding: "8px 12px",
+                                padding: "9px",
                                 borderRadius: "8px",
                                 border: "none",
                                 background: bulkSelectedAddresses.size === 0 ? colors.border : colors.primary,
@@ -7962,20 +7974,19 @@ const ProfileWidget: React.FC = () => {
                               {t("transferButton") || "Передать"}
                             </button>
                             <button
-                              onClick={openBulkSaleModal}
-                              disabled={bulkSelectedAddresses.size === 0}
+                              onClick={exitBulkSelectionMode}
                               style={{
-                                padding: "8px 12px",
+                                padding: "9px",
                                 borderRadius: "8px",
-                                border: "none",
-                                background: bulkSelectedAddresses.size === 0 ? colors.border : colors.primary,
-                                color: "#FFFFFF",
+                                border: `1px solid ${colors.border}`,
+                                background: "transparent",
+                                color: colors.text,
                                 fontSize: "12px",
-                                fontWeight: 700,
-                                cursor: bulkSelectedAddresses.size === 0 ? "default" : "pointer",
+                                fontWeight: 600,
+                                cursor: "pointer",
                               }}
                             >
-                              {t("bulkSaleButton") || "Выставить на продажу"}
+                              {t("cancel") || "Отмена"}
                             </button>
                           </div>
                         </div>
