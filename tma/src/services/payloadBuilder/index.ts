@@ -430,7 +430,10 @@ export function buildSingleSaleDeployAndList(
       {
         address: friendly(sale.address, isTestnet),
         amount: SALE_DEPLOY_TOPUP,
-        payload: '', // голое пополнение — деплой через stateInit
+        // Валидный BOC пустого тела (не ''): пустую строку payload со stateInit
+        // TonConnect отвергает («canceled» без открытия кошелька, живой баг
+        // 2026-12-20). Контракт трактует пустое тело как top-up no-op.
+        payload: cellToBase64(beginCell().endCell()),
         stateInit: stateInitToBase64(sale.stateInit),
       },
       {
@@ -508,7 +511,7 @@ export function buildBulkSaleDeploy(config: BulkSaleConfig, isTestnet: boolean):
       {
         address: friendly(sale.address, isTestnet),
         amount: BULK_DEPLOY_TOPUP,
-        payload: '',
+        payload: cellToBase64(beginCell().endCell()), // BOC пустого тела, не '' (см. single-sale)
         stateInit: stateInitToBase64(sale.stateInit),
       },
     ],
